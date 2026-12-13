@@ -14,6 +14,8 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 TC=${LLVM_MINGW:-tools/llvm-mingw}/bin      # LLVM_MINGW=dir: another llvm-mingw
 VULKAN_INC=${VULKAN_INC:-tools/vulkan/Vulkan-Headers-1.3.290/include}
+LIBCHDR=${LIBCHDR:-tools/libchdr/libchdr-0.3.0}      # CHD disc images (rt/chd.c); release/fetch.sh libchdr
+[ -f "$LIBCHDR/unity.c" ] || { echo "libchdr missing: run release/fetch.sh libchdr (or set LIBCHDR=dir)" >&2; exit 1; }
 CLANG=$TC/x86_64-w64-mingw32-clang
 [ -x "$CLANG" ] || { echo "llvm-mingw not found in tools/llvm-mingw (see recomp/NOTES.md, Windows build)" >&2; exit 1; }
 REGEN=${GEN:-0}
@@ -21,7 +23,7 @@ export GAME=${GAME:-pal}
 eval "$(recomp/tools/gamefiles.sh paths | sed "s|$PWD/||g")"     # ELF, GEN, BASE of this edition (recomp/games.py)
 OBJ=${OBJ:-$BASE/win/obj}
 OUT=${OUT:-$BASE/win/ror.exe}
-CFLAGS="-O2 -g1 -gcodeview -fwrapv -fno-strict-aliasing -fno-math-errno -ffp-contract=off -Wall -Wno-unused-label -Wno-unused-variable -Wno-unused-but-set-variable -D_WIN32_WINNT=0x0A00 -DUNICODE -D_UNICODE -include recomp/rt/win_compat.h -DGS_HW -Irecomp/rt -I$VULKAN_INC -I$GEN ${EXTRA:-}"
+CFLAGS="-O2 -g1 -gcodeview -fwrapv -fno-strict-aliasing -fno-math-errno -ffp-contract=off -Wall -Wno-unused-label -Wno-unused-variable -Wno-unused-but-set-variable -D_WIN32_WINNT=0x0A00 -DUNICODE -D_UNICODE -include recomp/rt/win_compat.h -DGS_HW -Irecomp/rt -I$VULKAN_INC -I$LIBCHDR -I$LIBCHDR/include -I$GEN ${EXTRA:-}"
 mkdir -p "$OBJ" "$(dirname "$OUT")"
 recomp/tools/gamefiles.sh elf        # the game's executable from the disc image, if it is not there
 if [ "$REGEN" = 1 ] || [ ! -e "$GEN/funcs.h" ]; then

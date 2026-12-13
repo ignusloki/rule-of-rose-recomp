@@ -2336,3 +2336,57 @@ Scratch pictures are not kept; the numbers:
   DLSS frame generation, a look at a fullscreen picture, other GPUs.
 - Play beyond vblank 18,000.
 - The 8,000,000 ticks are a measured sufficient value, not a derived one.
+
+## CHD disc images (2026-12-13)
+
+A disc image may be a CHD (MAME's compressed format, `.chd`) instead of a
+plain `.iso`. Nothing is converted: the sectors are decoded as they are read.
+
+### Pieces
+- `rt/chd.c`, `rt/chd.h`: the reader, on libchdr 0.3.0. libchdr is not in the
+  tree; `release/fetch.sh libchdr` puts its source in `tools/libchdr/` and
+  chd.c includes its single-file build (`unity.c`), so one object holds the
+  library and its decoders (zlib via miniz, LZMA, Zstandard, FLAC, Huffman and
+  the CD variants). The build scripts pass `-I$LIBCHDR -I$LIBCHDR/include`.
+- `rt/iso.c` looks at the first eight bytes (`MComprHD`) and reads through
+  chd.c or straight from the file.
+- The launcher compiles the same chd.c (launcher/CMakeLists.txt) and reads the
+  volume descriptor and the root directory through it (discinfo.cpp).
+- `tools/discread.c` writes sectors of an image to standard output. The kit
+  ships it (`buildkit/discread`), and `ror_build.py` reads a CHD through it;
+  `tools/isoextract.py` does the same for developer builds
+  (`build/recomp/tools/discread`, built by hand, see the file's header).
+
+### Layouts
+chdman writes three shapes, told apart by the unit size in the header and by
+where "CD001" turns up at sector 16:
+- `createdvd`: 2048-byte units, the sectors back to back. `createhd` on an
+  .iso is the same with 512-byte units.
+- `createcd`: frames of 2352 + 96 bytes. The sector's 2048 bytes start at the
+  beginning of the frame (cooked track), after 16 bytes (raw MODE1) or after
+  24 (raw MODE2).
+A CHD that is a delta of another one (it needs a parent file) is refused with
+a message. Sixteen decoded hunks are kept, because the game reads a movie and
+its sound from two places in turn.
+
+### Test files
+`tools/mkchd.py ISO OUT --layout dvd|hd|cd|cdraw --codec none|zlib|lzma|cdzl`
+writes a CHD without chdman. It leaves the SHA-1 fields empty and writes a
+plain compressed map (no run lengths), which libchdr reads like any other.
+
+### Verification
+- An 8 MB image in all eight layout and codec combinations: every sector read
+  back through `discread` equals the .iso.
+- European game from a `dvd`/`lzma` CHD, 25,000 vblanks, 25 PNG + WAV: the
+  same data as from the .iso, and the .iso run is unchanged by the new code.
+- USA game from a `dvd`/`zlib` CHD and from a `cdraw`/`cdzl` CHD, 18,000
+  vblanks, 72 PNG + WAV: the same data as from the .iso.
+- Launcher (offscreen): both discs recognised from a CHD; a CHD without a
+  disc in it and a truncated one are refused with the reason.
+
+### Not done / not known
+- No file made by chdman itself has been read here: the test files come from
+  mkchd.py. Zstandard, FLAC, Huffman and the LZMA CD codec are libchdr's and
+  were not exercised.
+- CHD versions before 5, and raw MODE2 frames, are handled by code that was
+  never run.

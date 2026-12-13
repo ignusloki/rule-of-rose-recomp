@@ -43,7 +43,7 @@ jobs:
           [ -d "$HOME/qt/$QT_VERSION/llvm-mingw_64" ] || python3 -m aqt install-qt windows desktop "$QT_VERSION" win64_llvm_mingw -O "$HOME/qt" --archives qtbase
 
       - name: Pinned tools
-        run: release/fetch.sh zig-linux llvm-mingw vulkan-headers
+        run: release/fetch.sh zig-linux llvm-mingw vulkan-headers libchdr
 
       - name: Runtime and build tool, Linux and Windows
         run: |

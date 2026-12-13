@@ -1,11 +1,15 @@
 #include "discinfo.h"
 
+#include "chd.h"
+
 #include <QCoreApplication>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
 #include <QRegularExpression>
 #include <QStringList>
+
+#include <cstdio>
 
 namespace {
 
@@ -25,6 +29,76 @@ const QStringList kIsoNames = {
     "Rule of Rose (Europe) (En,Fr,De,Es,It).iso",
     "Rule of Rose (USA).iso",
     "RuleOfRose.iso",
+    "Rule of Rose (Europe) (En,Fr,De,Es,It).chd",
+    "Rule of Rose (USA).chd",
+    "RuleOfRose.chd",
+};
+
+// The sectors of a disc image, whether it is a plain .iso or a CHD.
+class DiscFile
+{
+public:
+    ~DiscFile()
+    {
+        if (m_chd)
+            chddisc_close(m_chd); // closes the file too
+        else if (m_file)
+            std::fclose(m_file);
+    }
+    // false with error() set when the file cannot be opened or is a CHD that cannot be used
+    bool open(const QString &path)
+    {
+#ifdef Q_OS_WIN
+        m_file = _wfopen(reinterpret_cast<const wchar_t *>(path.utf16()), L"rb");
+#else
+        m_file = std::fopen(QFile::encodeName(path).constData(), "rb");
+#endif
+        if (!m_file) {
+            m_error = "Cannot open the file.";
+            return false;
+        }
+        if (chddisc_probe(m_file)) {
+            m_isChd = true;
+            char why[200] = "";
+            m_chd = chddisc_open(m_file, why, sizeof why);
+            if (!m_chd) {
+                m_file = nullptr; // closed by the reader
+                m_error = QString::fromLatin1(why);
+                return false;
+            }
+        }
+        return true;
+    }
+    bool isChd() const { return m_isChd; }
+    QString error() const { return m_error; }
+    // empty when the sectors cannot be read in full
+    QByteArray read(qint64 lba, qint64 bytes)
+    {
+        const qint64 count = (bytes + kSector - 1) / kSector;
+        QByteArray out(count * kSector, '\0');
+        if (m_chd) {
+            if (!chddisc_read(m_chd, quint32(lba), quint32(count), out.data()))
+                return {};
+        } else {
+#ifdef Q_OS_WIN
+            if (_fseeki64(m_file, lba * kSector, SEEK_SET) != 0)
+                return {};
+#else
+            if (fseeko(m_file, off_t(lba * kSector), SEEK_SET) != 0)
+                return {};
+#endif
+            if (qint64(std::fread(out.data(), 1, size_t(bytes), m_file)) != bytes)
+                return {};
+        }
+        out.truncate(bytes);
+        return out;
+    }
+
+private:
+    std::FILE *m_file = nullptr;
+    ChdDisc *m_chd = nullptr;
+    bool m_isChd = false;
+    QString m_error;
 };
 
 quint32 le32(const QByteArray &b, int off)
@@ -80,27 +154,31 @@ DiscInfo checkDisc(const QString &path)
         info.message = "File not found.";
         return info;
     }
-    QFile f(info.path);
-    if (!f.open(QIODevice::ReadOnly)) {
-        info.message = "Cannot open the file: " + f.errorString();
+    DiscFile f;
+    if (!f.open(info.path)) {
+        if (f.isChd()) {
+            info.state = DiscInfo::NotIso;
+            info.detail = f.error();
+            info.message = "This CHD cannot be used: " + f.error() + ".";
+        } else {
+            info.message = f.error();
+        }
         return info;
     }
 
     // Primary volume descriptor: sector 16, type 1, "CD001".
     info.state = DiscInfo::NotIso;
-    info.message = "Not an ISO9660 disc image (expected a plain .iso with 2048-byte sectors).";
-    if (!f.seek(16 * kSector))
-        return info;
-    const QByteArray pvd = f.read(kSector);
+    info.message = "Not a disc image (expected an .iso with 2048-byte sectors, or a .chd).";
+    const QByteArray pvd = f.read(16, kSector);
     if (pvd.size() != kSector || pvd[0] != 1 || pvd.mid(1, 5) != "CD001")
         return info;
 
     // Root directory record sits at offset 156 of the PVD.
     const qint64 rootLba = le32(pvd, 156 + 2);
     const qint64 rootLen = le32(pvd, 156 + 10);
-    if (rootLen <= 0 || rootLen > 64 * kSector || !f.seek(rootLba * kSector))
+    if (rootLen <= 0 || rootLen > 64 * kSector)
         return info;
-    const QByteArray root = f.read(rootLen);
+    const QByteArray root = f.read(rootLba, rootLen);
     if (root.size() != rootLen)
         return info;
 

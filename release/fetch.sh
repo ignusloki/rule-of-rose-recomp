@@ -7,14 +7,16 @@
 #   python-linux python-windows  python-build-standalone, CPython 3.12.16 (shipped to players)
 #   llvm-mingw                   llvm-mingw 20240619, UCRT (Windows runtime objects and launcher)
 #   vulkan-headers               Vulkan-Headers 1.3.290 (headers only)
+#   libchdr                      libchdr 0.3.0 (source; reads CHD disc images, compiled into the game and the launcher)
 #   ffx-sdk                      AMD FidelityFX SDK 2.4.0 (two signed FSR 3.1 DLLs and AMD's licence; optional)
 #   winpthreads-license mingw-license   licence texts of the mingw-w64 parts linked into the Windows game
+#   zstd-license miniz-license          licence texts of two decoders libchdr brings along (its tree has the code only)
 #
 # Archives are kept in tools/dl/<item>/ (a download cache: an archive already
 # there with the right hash is not fetched again). Nothing is executed from a
 # download before its hash has been checked. Hash sources: Zig, ziglang.org
 # download index; Python, the release's SHA256SUMS; llvm-mingw,
-# Vulkan-Headers and the FidelityFX SDK publish none, the values are those of
+# Vulkan-Headers, libchdr and the FidelityFX SDK publish none, the values are those of
 # the files as first downloaded (2026-11).
 set -euo pipefail
 R="$(cd "$(dirname "$0")/.." && pwd)"
@@ -29,8 +31,11 @@ python-linux|https://github.com/astral-sh/python-build-standalone/releases/downl
 python-windows|https://github.com/astral-sh/python-build-standalone/releases/download/20261110/cpython-3.12.16%2B20261110-x86_64-pc-windows-msvc-install_only_stripped.tar.gz|355ee61b8207b91574491b1c6dc9b0ebb4408fc56bfafe498f3ef439314b52dc|python.tar.gz
 llvm-mingw|https://github.com/mstorsjo/llvm-mingw/releases/download/20240619/llvm-mingw-20240619-ucrt-ubuntu-20.04-x86_64.tar.xz|27d33157cc252c29ad6f777a96a0d94176fea1b534ff09b5071485def143b90e|llvm-mingw.tar.xz
 vulkan-headers|https://github.com/KhronosGroup/Vulkan-Headers/archive/refs/tags/v1.3.290.tar.gz|f38a653bf93cab7a2a229a53d2d53b1cba9a2819e4c0a7de13c54085bde9bcf5|vulkan-headers.tar.gz
+libchdr|https://github.com/rtissera/libchdr/archive/refs/tags/v0.3.0.tar.gz|313f6bf5537e2494daa3daa8a931a2536fc4f2b8312c07e3c3d5324d2052fa20|libchdr.tar.gz
 ffx-sdk|https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/archive/refs/tags/v2.4.0.zip|27120e3bbe0d0b30213825ad40f19077563f04f04572e252109a392d5fb522cb|ffx-sdk.zip
 winpthreads-license|https://raw.githubusercontent.com/mingw-w64/mingw-w64/v12.0.0/mingw-w64-libraries/winpthreads/COPYING|63263614cdd29f2f93cba85e992f041b31f9fc7b4033692f31269489a8a1b177|COPYING
+zstd-license|https://raw.githubusercontent.com/facebook/zstd/v1.5.7/LICENSE|7055266497633c9025b777c78eb7235af13922117480ed5c674677adc381c9d8|LICENSE
+miniz-license|https://raw.githubusercontent.com/richgel999/miniz/3.1.1/LICENSE|0115478d567121238cf6cc1c0c361926cf07a49d9e4c9e66da97fac6a01646b3|LICENSE
 mingw-license|https://raw.githubusercontent.com/mingw-w64/mingw-w64/v12.0.0/COPYING.MinGW-w64-runtime/COPYING.MinGW-w64-runtime.txt|e9b2dc02451ea29092a1f25fa0f3c07207ed421f1807dffb0c4e6dce69dee7bd|COPYING.MinGW-w64-runtime.txt
 '
 
@@ -70,6 +75,9 @@ fetch_one() {
     vulkan-headers)
       [ -f "$T/vulkan/Vulkan-Headers-1.3.290/include/vulkan/vulkan_core.h" ] && return 0
       a=$(download "$item"); mkdir -p "$T/vulkan"; tar -C "$T/vulkan" -xzf "$a" ;;
+    libchdr)
+      [ -f "$T/libchdr/libchdr-0.3.0/unity.c" ] && return 0
+      a=$(download "$item"); mkdir -p "$T/libchdr"; tar -C "$T/libchdr" -xzf "$a" ;;
     ffx-sdk)
       [ -f "$T/ffx/sdk-v2.4.0/FidelityFX-SDK-2.4.0/Kits/FidelityFX/signedbin/amd_fidelityfx_loader_vk.dll" ] && return 0
       # optional: without it the Windows package has no FSR 3.1 DLLs and --filter fsr3 works as fsr
@@ -83,12 +91,12 @@ for n in z.namelist():
     if n.endswith(want): z.extract(n, sys.argv[2])
 PY
       ;;
-    winpthreads-license|mingw-license)
+    winpthreads-license|mingw-license|zstd-license|miniz-license)
       download "$item" > /dev/null ;;          # a text file, used from tools/dl/ as it is
     *) echo "fetch: unknown item $item" >&2; return 2 ;;
   esac
   echo "fetch: $item ready" >&2
 }
 
-[ $# -gt 0 ] || set -- zig-linux zig-windows python-linux python-windows llvm-mingw vulkan-headers ffx-sdk winpthreads-license mingw-license
+[ $# -gt 0 ] || set -- zig-linux zig-windows python-linux python-windows llvm-mingw vulkan-headers libchdr ffx-sdk winpthreads-license mingw-license zstd-license miniz-license
 for item in "$@"; do fetch_one "$item"; done

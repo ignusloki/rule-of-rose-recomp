@@ -23,6 +23,7 @@ VERSION=${2:-$(git describe --tags --always 2>/dev/null || echo dev)}
 VERSION=${VERSION#v}
 OUT=$R/build/release
 LLVM_MINGW=${LLVM_MINGW:-$R/tools/llvm-mingw}
+export LIBCHDR=${LIBCHDR:-$R/tools/libchdr/libchdr-0.3.0}
 
 readme() {   # platform
   local exe="" sep=/ build=ror-build
@@ -38,7 +39,7 @@ the USA release (SLUS-21448).
 How to play
   1. Unpack this folder anywhere you like.
   2. Start RuleOfRose$exe
-  3. Choose your disc image (.iso).
+  3. Choose your disc image (.iso or .chd).
   4. Press PREPARE GAME. This is needed once: the game is made ready for
      this computer from your disc image. It takes a few minutes at most
      (about one minute on a recent computer) and needs no internet
@@ -81,6 +82,12 @@ package() {   # platform
   mkdir -p "$D/licenses"
   cp LICENSE "$D/licenses/LICENSE.txt"
   cp "$D/buildkit/zig/LICENSE" "$D/licenses/Zig-LICENSE.txt"
+  # libchdr (CHD disc images) is compiled into the launcher, the runtime objects and buildkit/discread,
+  # with the decoders it brings along
+  cp "$LIBCHDR/LICENSE.txt" "$D/licenses/libchdr-LICENSE.txt"
+  cp "$LIBCHDR"/deps/lzma-*/LICENSE "$D/licenses/LZMA-SDK-LICENSE.txt"
+  cp tools/dl/zstd-license/LICENSE "$D/licenses/Zstandard-LICENSE.txt"
+  cp tools/dl/miniz-license/LICENSE "$D/licenses/miniz-LICENSE.txt"
   if [ "$plat" = windows ]; then
     cp "$D/buildkit/python/LICENSE.txt" "$D/licenses/Python-LICENSE.txt"
     # winpthreads (statically linked into the runtime objects and shipped as rt/lib/libpthread.a) is part of mingw-w64

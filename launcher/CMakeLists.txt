@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(ror_launcher CXX)
+project(ror_launcher C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -26,6 +26,19 @@ qt_add_executable(ror_launcher
   resources.qrc
 )
 target_link_libraries(ror_launcher PRIVATE Qt6::Core Qt6::Gui Qt6::Widgets)
+
+# CHD disc images: the game's own reader (recomp/rt/chd.c), which compiles
+# libchdr in from its source tree (release/fetch.sh libchdr).
+set(LIBCHDR_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../tools/libchdr/libchdr-0.3.0" CACHE PATH "libchdr source tree")
+if(NOT EXISTS "${LIBCHDR_DIR}/unity.c")
+  message(FATAL_ERROR "libchdr not found at ${LIBCHDR_DIR}: run release/fetch.sh libchdr, or pass -DLIBCHDR_DIR=dir")
+endif()
+target_sources(ror_launcher PRIVATE ../recomp/rt/chd.c ../recomp/rt/chd.h)
+set_source_files_properties(../recomp/rt/chd.c PROPERTIES
+  INCLUDE_DIRECTORIES "${LIBCHDR_DIR};${LIBCHDR_DIR}/include"
+  COMPILE_DEFINITIONS "_FILE_OFFSET_BITS=64"
+  SKIP_AUTOMOC ON)
+target_include_directories(ror_launcher PRIVATE ../recomp/rt)
 
 if(WIN32)
   # GUI subsystem: no console window behind the launcher.

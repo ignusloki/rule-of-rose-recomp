@@ -1,18 +1,30 @@
-/* iso.c — read-only access to the game disc image (ISO9660, 2048-byte
- * sectors). */
+/* iso.c — read-only access to the game disc image: an ISO 9660 volume in
+ * a plain .iso (2048-byte sectors) or in a CHD (chd.c). */
 #include <ctype.h>
 #include "iop.h"
 #include "plat.h"
+#include "chd.h"
 
 static FILE *iso;
+static ChdDisc *chd;
 static u32 root_lba, root_size;
 
-int iso_open(const char *path) {
+static void iso_close(void) {
+    if (chd) { chddisc_close(chd); chd = 0; iso = 0; }      /* the CHD reader owns its file */
     if (iso) { fclose(iso); iso = 0; }
+}
+
+int iso_open(const char *path) {
+    iso_close();
     iso = plat_fopen(path, "rb");
     if (!iso) return 0;
+    if (chddisc_probe(iso)) {
+        char why[200];
+        chd = chddisc_open(iso, why, sizeof why);
+        if (!chd) { iso = 0; fprintf(stderr, "this CHD cannot be used: %s\n", why); return 0; }
+    }
     u8 pvd[2048];
-    if (!iso_read(16, 1, pvd) || memcmp(pvd + 1, "CD001", 5) != 0) { fclose(iso); iso = 0; return 0; }
+    if (!iso_read(16, 1, pvd) || memcmp(pvd + 1, "CD001", 5) != 0) { iso_close(); return 0; }
     root_lba = rd32(pvd + 156 + 2);
     root_size = rd32(pvd + 156 + 10);
     return 1;
@@ -20,6 +32,13 @@ int iso_open(const char *path) {
 
 int iso_read(u32 lsn, u32 count, void *dst) {
     if (!iso) return 0;
+    if (chd) {
+        if (chddisc_read(chd, lsn, count, dst)) return 1;
+        static int told;
+        if (!told) { told = 1; fprintf(stderr, "CHD image: a block at sector %u does not decode (damaged file?)\n", lsn); }
+        memset(dst, 0, (size_t)count * 2048);
+        return 0;
+    }
     if (plat_fseek64(iso, (u64)lsn * 2048) != 0) return 0;
     size_t got = fread(dst, 2048, count, iso);
     if (got < count) memset((u8 *)dst + got * 2048, 0, (count - got) * 2048);   /* past end: zeros */

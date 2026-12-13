@@ -10,7 +10,8 @@ launcher, the runtime as prebuilt objects, the recompiler, a C compiler (Zig)
 and a Python to run this file. This tool takes the game executable out of the
 disc image, recompiles it to C, translates the VU1 micro program, compiles all
 of that with the bundled compiler and links it with the runtime into
-DIR/ror-game (ror-game.exe on Windows).
+DIR/ror-game (ror-game.exe on Windows). The image is a plain .iso or a CHD
+(read through the kit's discread).
 
 Output (stdout, UTF-8, one line per step, flushed):
     PROGRESS <done> <total> <text>       total is always 100; done follows the time the build is expected to take;
@@ -91,20 +92,48 @@ def say(line):
     sys.stdout.flush()
 
 
+class Disc:
+    """The 2048-byte sectors of a disc image: a plain .iso, or a CHD read through the kit's discread."""
+
+    def __init__(self, path):
+        self.path, self.f = path, open(path, 'rb')
+        self.chd = self.f.read(8) == b'MComprHD'
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        self.f.close()
+
+    def read(self, lsn, size):
+        """size bytes from sector lsn on (fewer at the end of the image)"""
+        if not self.chd:
+            self.f.seek(lsn * 2048)
+            return self.f.read(size)
+        tool = os.path.join(KIT, 'discread' + EXE)
+        try:
+            p = subprocess.run([tool, self.path, str(lsn), str((size + 2047) // 2048)], stdin=subprocess.DEVNULL,
+                               stdout=subprocess.PIPE, stderr=subprocess.PIPE, creationflags=0x08000000 if WINDOWS else 0)   # CREATE_NO_WINDOW
+        except OSError as e:
+            raise BuildError('cannot read the CHD image: %s (%s)' % (e.strerror or e, tool))
+        if p.returncode != 0:
+            why = p.stderr.decode('utf-8', 'replace').strip().replace('discread: ', '')
+            raise BuildError('cannot read the CHD image: %s' % (why or 'the reader failed'))
+        return p.stdout[:size]
+
+
 def read_elf_from_iso(iso):
     """(game, data): the entry of games.py and the game executable from the root directory of the ISO 9660
-    image; BuildError if this is not one of the discs."""
+    volume in the image (.iso or .chd); BuildError if this is not one of the discs."""
     try:
-        with open(iso, 'rb') as f:
-            f.seek(16 * 2048)
-            pvd = f.read(2048)
+        with Disc(iso) as f:
+            pvd = f.read(16, 2048)
             if len(pvd) < 2048 or pvd[1:6] != b'CD001':
                 raise BuildError('not a disc image (no ISO 9660 volume): ' + iso)
             lba, size = struct.unpack_from('<I', pvd, 158)[0], struct.unpack_from('<I', pvd, 166)[0]
             if size > 1 << 20:
                 raise BuildError('not a Rule of Rose disc image: ' + iso)
-            f.seek(lba * 2048)
-            d = f.read(size)
+            d = f.read(lba, size)
             o = 0
             while o < len(d):
                 n = d[o]
@@ -117,8 +146,7 @@ def read_elf_from_iso(iso):
                     flba, fsize = struct.unpack_from('<I', d, o + 2)[0], struct.unpack_from('<I', d, o + 10)[0]
                     if fsize > 64 << 20:
                         break
-                    f.seek(flba * 2048)
-                    data = f.read(fsize)
+                    data = f.read(flba, fsize)
                     if len(data) != fsize:
                         raise BuildError('the disc image is truncated: ' + iso)
                     return game, data
@@ -202,9 +230,11 @@ def check(iso, out):
     except (OSError, ValueError):
         say('needs build: no stamp')
         return 1
-    for k in ('serial', 'elf_sha256', 'iso_size', 'version', 'kit'):       # serial first: a game made from the other disc
+    # serial first: a game made from the other disc. The size of the image is not compared: the game is made
+    # from the executable alone, and the same disc as .iso and as .chd must not ask for a second build.
+    for k in ('serial', 'elf_sha256', 'version', 'kit'):
         if have.get(k) != want[k]:
-            say('needs build: %s changed' % {'serial': 'disc', 'elf_sha256': 'disc image', 'iso_size': 'disc image',
+            say('needs build: %s changed' % {'serial': 'disc', 'elf_sha256': 'disc image',
                                               'version': 'release', 'kit': 'runtime'}[k])
             return 1
     say('up to date')
@@ -510,7 +540,7 @@ def main():
         except (AttributeError, ValueError):
             pass
     ap = argparse.ArgumentParser(prog='ror-build', description='Build the Rule of Rose executable from your own disc image.')
-    ap.add_argument('--iso', required=True, help='disc image of the European (SLES-54218) or USA (SLUS-21448) release')
+    ap.add_argument('--iso', required=True, help='disc image (.iso or .chd) of the European (SLES-54218) or USA (SLUS-21448) release')
     ap.add_argument('--out', required=True, help='folder to put ror-game in (created if needed)')
     ap.add_argument('--jobs', type=int, default=0, help='compilers to run at a time (default: one per processor)')
     ap.add_argument('--check', action='store_true', help='only report whether DIR/ror-game is up to date for this image')

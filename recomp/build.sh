@@ -7,12 +7,15 @@
 # Toolchain (defaults are this project's private set-up: clang 18 under
 # ~/.local/opt/clang and the headers/CRT fetched by tools/fetch-debs.sh):
 #   CLANG=path                 the compiler
+#   LIBCHDR=dir                libchdr source tree (default tools/libchdr/libchdr-0.3.0, from release/fetch.sh libchdr)
 #   ROR_TOOLCHAIN=system       use $CC (default cc) with the system's own headers and libraries instead
 #                              (needs the X11 and Vulkan headers installed, or VULKAN_INC=dir)
 set -euo pipefail
 cd "$(dirname "$0")/.."
 CLANG=${CLANG:-$HOME/.local/opt/clang/bin/clang}
 VULKAN_INC=${VULKAN_INC:-tools/vulkan/Vulkan-Headers-1.3.290/include}
+LIBCHDR=${LIBCHDR:-tools/libchdr/libchdr-0.3.0}      # CHD disc images (rt/chd.c); release/fetch.sh libchdr
+[ -f "$LIBCHDR/unity.c" ] || { echo "libchdr missing: run release/fetch.sh libchdr (or set LIBCHDR=dir)" >&2; exit 1; }
 E=tools/debs/extract/usr
 L=/usr/lib/x86_64-linux-gnu
 export GAME=${GAME:-pal}
@@ -26,7 +29,7 @@ else
   # (tools/debs/qtdev: linux-libc-dev, fetched by tools/fetch-debs.sh — the kernel headers, for <linux/input.h> in rt/pad_evdev.c)
   [ -e tools/debs/qtdev/usr/include/linux/input.h ] || { echo "kernel headers missing: run tools/fetch-debs.sh (tools/debs/qtdev)" >&2; exit 1; }
 fi
-CFLAGS="-O2 -g1 -fwrapv -fno-strict-aliasing -fno-math-errno -ffp-contract=off -Wall -Wno-unused-label -Wno-unused-variable -Wno-unused-but-set-variable -DGS_HW -Irecomp/rt -I$VULKAN_INC -I$GEN ${EXTRA:-}"
+CFLAGS="-O2 -g1 -fwrapv -fno-strict-aliasing -fno-math-errno -ffp-contract=off -Wall -Wno-unused-label -Wno-unused-variable -Wno-unused-but-set-variable -DGS_HW -Irecomp/rt -I$VULKAN_INC -I$LIBCHDR -I$LIBCHDR/include -I$GEN ${EXTRA:-}"
 mkdir -p "$OBJ"
 recomp/tools/gamefiles.sh elf        # the game's executable from the disc image, if it is not there
 if [ "${NOGEN:-0}" != 1 ]; then

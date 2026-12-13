@@ -957,12 +957,13 @@ void MainWindow::setDisc(const QString &path, bool remember)
     case DiscInfo::NotIso:
         m_discMain->setText("Not a disc image");
         m_discLink->setLabel("Select another…");
-        sub = file + "  ·  expected a plain .iso file";
+        sub = file + "  ·  " + (m_disc.detail.isEmpty() ? QString("expected an .iso or .chd disc image")
+                                                        : m_disc.detail);
         break;
     case DiscInfo::Missing:
         m_discMain->setText("Disc image not found");
         m_discLink->setLabel("Select another…");
-        sub = none ? QString("Your disc as an .iso file: %1. Browse, or drop it here.")
+        sub = none ? QString("Your disc as an .iso or .chd file: %1. Browse, or drop it here.")
                          .arg(supportedDiscsText())
                    : native;
         break;
@@ -994,7 +995,7 @@ void MainWindow::browseDisc()
                                                  : QFileInfo(m_disc.path).absolutePath();
     const QString f = QFileDialog::getOpenFileName(
         this, "Choose the Rule of Rose disc image", start,
-        "Disc images (*.iso *.ISO);;All files (*)");
+        "Disc images (*.iso *.ISO *.chd *.CHD);;All files (*)");
     if (!f.isEmpty())
         setDisc(f, true);
 }

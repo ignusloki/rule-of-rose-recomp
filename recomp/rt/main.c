@@ -14,6 +14,7 @@ int  pad_option(const char *name, const char *value);
 
 /* the usual file name of the image of each edition (looked for when no --iso is given) */
 #define ISO_NAME (ror_game.ntsc ? "Rule of Rose (USA).iso" : "Rule of Rose (Europe) (En,Fr,De,Es,It).iso")
+#define CHD_NAME (ror_game.ntsc ? "Rule of Rose (USA).chd" : "Rule of Rose (Europe) (En,Fr,De,Es,It).chd")
 static char exe_dir[900] = ".";
 static char iso_buf[1200];
 
@@ -22,11 +23,12 @@ static int readable(const char *p) { FILE *f = plat_fopen(p, "rb"); if (f) fclos
 /* Disc image search: current directory, then the executable's directory and
  * up to four of its parents (so a build inside the source tree finds it). */
 static const char *find_iso(void) {
-    const char *names[] = { ISO_NAME, "RuleOfRose.iso", "game.iso" };
-    for (int n = 0; n < 3; n++) if (readable(names[n])) return names[n];
+    const char *names[] = { ISO_NAME, "RuleOfRose.iso", "game.iso", CHD_NAME, "RuleOfRose.chd", "game.chd" };
+    const int N = (int)(sizeof names / sizeof names[0]);
+    for (int n = 0; n < N; n++) if (readable(names[n])) return names[n];
     char dir[900]; snprintf(dir, sizeof dir, "%s", exe_dir);
     for (int up = 0; up < 5; up++) {
-        for (int n = 0; n < 3; n++) {
+        for (int n = 0; n < N; n++) {
             snprintf(iso_buf, sizeof iso_buf, "%s/%s", dir, names[n]);
             if (readable(iso_buf)) return iso_buf;
         }
@@ -116,7 +118,7 @@ int main(int argc, char **argv) {
     if (!iso) iso = find_iso();
     if (!iso) {
         fprintf(stderr, "Rule of Rose: disc image not found.\n"
-                "Put \"%s\" (or RuleOfRose.iso) next to this program,\nor pass it with --iso PATH.\n", ISO_NAME);
+                "Put \"%s\" (or RuleOfRose.iso; a .chd works too) next to this program,\nor pass it with --iso PATH.\n", ISO_NAME);
         return 1;
     }
     if (!plat_getenv("ROR_MC_DIR")) {         /* saves live next to the program */

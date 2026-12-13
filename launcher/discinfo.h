@@ -5,7 +5,7 @@
 struct DiscInfo {
     enum State {
         Missing,     // no path, or the file does not exist / cannot be read
-        NotIso,      // not an ISO9660 image (2048-byte sectors)
+        NotIso,      // not an ISO9660 volume (a plain .iso with 2048-byte sectors, or a CHD), or a CHD that cannot be read
         WrongDisc,   // ISO9660, but not a Rule of Rose disc this port knows
         Ok,
     };
@@ -16,6 +16,7 @@ struct DiscInfo {
     int hz = 50;       // Ok: the game's video rate, 50 (European disc) or 60 (USA disc)
     bool european() const { return hz == 50; }
     QString message;   // one-line description for the UI
+    QString detail;    // NotIso: why a CHD cannot be used, short ("it is a delta that needs its parent file"); else empty
 
     bool ok() const { return state == Ok; }
 };
@@ -25,10 +26,10 @@ struct DiscInfo {
 QString supportedDiscsText();
 
 // Look for a default-named image ("Rule of Rose (Europe) (En,Fr,De,Es,It).iso",
-// "Rule of Rose (USA).iso" or "RuleOfRose.iso") beside the launcher and up to four folders above it,
+// "Rule of Rose (USA).iso" or "RuleOfRose.iso", or the same names ending in .chd) beside the launcher and up to four folders above it,
 // then in the current directory. Empty string if none.
 QString findDiscIso();
 
-// Check that `path` is one of the supported discs: an ISO9660 image whose root
+// Check that `path` is one of the supported discs: an ISO9660 image (.iso or CHD) whose root
 // directory holds the boot file SLES_542.18 (Europe) or SLUS_214.48 (USA).
 DiscInfo checkDisc(const QString &path);

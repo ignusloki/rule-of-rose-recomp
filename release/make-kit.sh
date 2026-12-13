@@ -15,6 +15,8 @@
 #     rt/src/       support.c, vu.c, interp.c (they include generated headers
 #                   and are compiled on the player's machine) and all headers
 #     vugen(.exe)   VU1 micro program -> C translator (recomp/tools/vubench.c)
+#     discread(.exe)  reads sectors of a disc image, for ror_build.py when the image is a CHD
+#                   (recomp/tools/discread.c)
 #     zig/          the C compiler (Zig, pinned)
 #     python/       a standalone Python for ror_build.py and the recompiler
 #
@@ -25,6 +27,7 @@
 #   PYTHON_LINUX, PYTHON_WINDOWS   the standalone Pythons that are shipped (their python/ folder)
 #   LLVM_MINGW    llvm-mingw (Windows runtime objects; default tools/llvm-mingw)
 #   VULKAN_INC    Vulkan-Headers include dir
+#   LIBCHDR       libchdr source tree (CHD disc images; default tools/libchdr/libchdr-0.3.0)
 #   X11_INC       directories with X11/Xlib.h etc., colon-separated (Linux runtime objects)
 #   JOBS          parallel compilers (default: all processors)
 #   RUNTIME_ONLY=1  stop after the runtime, the translator and the tool are built (a compile check)
@@ -39,18 +42,20 @@ PYTHON_LINUX=${PYTHON_LINUX:-$R/tools/python-linux/python}
 PYTHON_WINDOWS=${PYTHON_WINDOWS:-$R/tools/python-windows/python}
 LLVM_MINGW=${LLVM_MINGW:-$R/tools/llvm-mingw}
 VULKAN_INC=${VULKAN_INC:-$R/tools/vulkan/Vulkan-Headers-1.3.290/include}
+LIBCHDR=${LIBCHDR:-$R/tools/libchdr/libchdr-0.3.0}
 X11_INC=${X11_INC:-$R/tools/debs/libx11/usr/include:$R/tools/debs/x11proto/usr/include}
 JOBS=${JOBS:-$(nproc)}
 K=$OUT/buildkit
 W=$R/build/release/kit-$PLAT          # object files and the compiler cache of this script
 [ -x "$ZIG_HOST/zig" ] || { echo "make-kit: no zig at $ZIG_HOST (run release/fetch.sh)" >&2; exit 1; }
 [ -f "$VULKAN_INC/vulkan/vulkan_core.h" ] || { echo "make-kit: no Vulkan headers at $VULKAN_INC" >&2; exit 1; }
+[ -f "$LIBCHDR/unity.c" ] || { echo "make-kit: no libchdr at $LIBCHDR (run release/fetch.sh)" >&2; exit 1; }
 export ZIG_GLOBAL_CACHE_DIR=$W/zig-cache ZIG_LOCAL_CACHE_DIR=$W/zig-cache
 mkdir -p "$W/obj" "$K/recomp" "$K/rt/lib" "$K/rt/src"
 
 # the runtime sources that include generated (game-derived) headers are compiled on the player's machine
 ONDEVICE="support.c vu.c interp.c"
-FLAGS="-O2 -g0 -fwrapv -fno-strict-aliasing -fno-math-errno -ffp-contract=off -w -DGS_HW -I$R/recomp/rt -I$VULKAN_INC"
+FLAGS="-O2 -g0 -fwrapv -fno-strict-aliasing -fno-math-errno -ffp-contract=off -w -DGS_HW -I$R/recomp/rt -I$VULKAN_INC -I$LIBCHDR -I$LIBCHDR/include"
 cd "$R"
 srcs=()
 for f in recomp/rt/*.c recomp/rt/hw/*.c; do case " $ONDEVICE " in *" $(basename "$f") "*) ;; *) srcs+=("$f");; esac; done
@@ -83,13 +88,14 @@ if [ "$PLAT" = windows ]; then
   cp "$LLVM_MINGW/x86_64-w64-mingw32/lib/libpthread.a" "$K/rt/lib/"
 fi
 
-echo "make-kit: VU1 translator, recompiler, tool" >&2
+echo "make-kit: VU1 translator, disc reader, recompiler, tool" >&2
 $HOSTCC -O2 -w -Irecomp/rt -DVU_NO_FAST $([ "$PLAT" = windows ] && echo "-include recomp/rt/win_compat.h") recomp/tools/vubench.c -o "$K/vugen$EXE" $([ "$PLAT" = linux ] && echo "-lm -s")
+$HOSTCC -O2 -w -D_FILE_OFFSET_BITS=64 -Irecomp/rt -I"$LIBCHDR" -I"$LIBCHDR/include" $([ "$PLAT" = windows ] && echo "-municode") recomp/tools/discread.c recomp/rt/chd.c -o "$K/discread$EXE" $([ "$PLAT" = linux ] && echo "-s")
 cp recomp/gen.py recomp/sem.py recomp/r5900.py recomp/elf.py recomp/games.py recomp/tools/vu1extract.py "$K/recomp/"
 cp release/ror_build.py "$K/"
 printf '%s\n' "$VERSION" > "$K/VERSION"
 if [ "$PLAT" = linux ]; then
-  cp release/ror-build.sh "$OUT/ror-build"; chmod +x "$OUT/ror-build" "$K/vugen"
+  cp release/ror-build.sh "$OUT/ror-build"; chmod +x "$OUT/ror-build" "$K/vugen" "$K/discread"
 else
   # version information and manifest, as for the launcher (release/win/app.rc)
   vnum=$(printf '%s' "$VERSION" | sed -n 's/^v\{0,1\}\([0-9]\+\)\.\([0-9]\+\)\.\([0-9]\+\).*/\1,\2,\3,0/p'); vnum=${vnum:-0,0,0,0}
@@ -98,11 +104,11 @@ else
   "$LLVM_MINGW/bin/x86_64-w64-mingw32-windres" "$K/ror-build.rc" -O coff -o "$K/ror-build.res"
   $MC -O2 -municode -static release/ror-build-win.c "$K/ror-build.res" -o "$OUT/ror-build.exe"
   rm -f "$K/ror-build.res" "$K/ror-build.rc"
-  "$LLVM_MINGW/bin/x86_64-w64-mingw32-strip" "$OUT/ror-build.exe" "$K/vugen.exe"
+  "$LLVM_MINGW/bin/x86_64-w64-mingw32-strip" "$OUT/ror-build.exe" "$K/vugen.exe" "$K/discread.exe"
 fi
 if [ "${RUNTIME_ONLY:-0}" = 1 ]; then echo "make-kit: RUNTIME_ONLY=1, stopping before the compiler and Python are added" >&2; exit 0; fi
 # identity of everything that ends up in ror-game besides the game itself
-(cd "$K" && find recomp rt vugen$EXE ror_build.py -type f | LC_ALL=C sort | xargs -d '\n' sha256sum | sha256sum | cut -d' ' -f1) > "$K/KITHASH"
+(cd "$K" && find recomp rt vugen$EXE discread$EXE ror_build.py -type f | LC_ALL=C sort | xargs -d '\n' sha256sum | sha256sum | cut -d' ' -f1) > "$K/KITHASH"
 
 echo "make-kit: compiler and Python" >&2
 if [ "$PLAT" = linux ]; then ZSRC=$ZIG_LINUX; PSRC=$PYTHON_LINUX; else ZSRC=$ZIG_WINDOWS; PSRC=$PYTHON_WINDOWS; fi
