@@ -59,11 +59,14 @@ A game executable is made from one disc and only starts with that disc
 
 Without `--iso` the game looks for `Rule of Rose (Europe) (En,Fr,De,Es,It).iso`
 (the USA game: `Rule of Rose (USA).iso`) or `RuleOfRose.iso` in the current folder, beside the executable and up to
-four folders above it.
+four folders above it, and then for the same names ending in `.chd`.
+
+The disc image is a plain `.iso` or a CHD (`.chd`, made with chdman's `createdvd`, `createcd` or `createhd`).
+A CHD is read as it is, block by block; a delta CHD that needs a parent file is not supported.
 
 | Environment variable | Effect |
 |---|---|
-| `ROR_ISO=path` | disc image location |
+| `ROR_ISO=path` | disc image location (`.iso` or `.chd`) |
 | `ROR_MC_DIR=dir` | memory-card folder (default `saves/mc0` beside the executable; the launcher sets it to its own `saves/mc0` for the European disc and `saves/SLUS-21448/mc0` for the USA disc) |
 | `ROR_NO_MC=1` | start with no memory card inserted |
 | `ROR_NOAUDIO=1` | no sound |

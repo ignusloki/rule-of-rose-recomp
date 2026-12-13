@@ -70,6 +70,15 @@ nobody looked at the screen), frame generation, and any play beyond the
 stretch above. The known problems below were found on the European disc and
 should be assumed for both.
 
+## CHD disc images
+
+The game, the launcher and the builder read a `.chd` directly. Checked: the
+European and the USA game give the same frames and audio from a CHD as from
+the `.iso` over the scripted runs, with DVD-style and CD-style CHDs and with
+zlib and LZMA compression. Those test files were written by this project's
+own tool (`recomp/tools/mkchd.py`); a file made by chdman itself has not been
+tried yet, and neither have Zstandard- or FLAC-compressed ones.
+
 ## Not tested yet
 
 - **The rest of the game.** Later areas, combat, the remaining movies and

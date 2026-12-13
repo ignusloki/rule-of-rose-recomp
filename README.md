@@ -29,7 +29,7 @@ No emulator to set up and nothing else to install.
 
 > [!IMPORTANT]
 > **The game itself is not included, here or in the downloads.** You need your
-> own copy of the disc as an `.iso` image, and this project does not explain
+> own copy of the disc as an `.iso` or `.chd` image, and this project does not explain
 > how to get one. What the launcher makes from your disc stays on your PC.
 > Please do not share those files.
 
@@ -40,8 +40,8 @@ No emulator to set up and nothing else to install.
    the `.zip` for Windows 10/11, or the `.tar.gz` for Linux.
 2. **Unpack** it anywhere and start `RuleOfRose.exe` (Windows) or
    `./RuleOfRose` (Linux).
-3. **Choose your disc image.** The launcher checks that it is the right game
-   and tells you which disc it is, European or USA.
+3. **Choose your disc image**, an `.iso` or a `.chd` file. The launcher checks
+   that it is the right game and tells you which disc it is, European or USA.
 4. **Press PREPARE GAME.** This happens once per disc and takes a few minutes.
    You only see it again after updating to a new release.
 5. **Press PLAY.**
@@ -111,9 +111,11 @@ Builds run on Linux with a user-space toolchain, no root needed. The Windows bui
 | Vulkan headers and glslang | `tools/vulkan/` |
 | Python 3, CMake, Ninja | on your `PATH` |
 | AMD FidelityFX SDK 2.4.0 (optional, for FSR 3.1) | `tools/ffx/` |
+| [libchdr](https://github.com/rtissera/libchdr) 0.3.0 (source) | `tools/libchdr/`, fetched by `release/fetch.sh libchdr` |
 
 Put your disc image in the repository root as
-`Rule of Rose (Europe) (En,Fr,De,Es,It).iso`, or set `ROR_ISO=/path/to.iso`.
+`Rule of Rose (Europe) (En,Fr,De,Es,It).iso`, or set `ROR_ISO=/path/to.iso`
+(a `.chd` works too).
 For the USA disc the name is `Rule of Rose (USA).iso`, and the two game build
 scripts take `GAME=ntsc` (outputs under `build/recomp/ntsc/`, beside the
 European ones). Then:
@@ -161,6 +163,9 @@ game's internals are in [recomp/NOTES.md](recomp/NOTES.md).
 - [Cormorant Garamond](https://github.com/CatharsisFonts/Cormorant) (SIL Open
   Font License), the launcher's typeface.
 - [Qt](https://www.qt.io/) 6 (LGPL v3).
+- [libchdr](https://github.com/rtissera/libchdr) (BSD 3-clause), which reads
+  CHD disc images, with the decoders it carries: the LZMA SDK (public domain),
+  miniz (MIT), Zstandard (BSD) and dr_flac (public domain).
 - The PS2 homebrew and emulation communities, for documenting the hardware.
 
 *Rule of Rose* belongs to its respective owners. This project is not

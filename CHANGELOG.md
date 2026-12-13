@@ -1,5 +1,12 @@
 # What's new
 
+## 0.1.6
+
+- Disc images in CHD format (`.chd`, as made by chdman) can now be used
+  directly, next to plain `.iso` files: choose the `.chd` in the launcher and
+  prepare the game as usual. Nothing is converted or unpacked on disk.
+- After this update the game has to be prepared once more.
+
 ## 0.1.5
 
 - The North American disc (SLUS-21448) now works too, next to the European
