@@ -98,6 +98,9 @@ Use a windowed run without `--no-sync` to measure presentation. With
 average rate between the first and last. This counts presentations, including
 repeated pictures. Zero positive timestamps means there is no measurement.
 
+For matched road measurements, see [Profiling the Mac player](PROFILE.md).
+The detailed probes are excluded from normal builds.
+
 ## Current limits
 
 Audio uses AudioQueue. GameController provides input, with no vibration yet.

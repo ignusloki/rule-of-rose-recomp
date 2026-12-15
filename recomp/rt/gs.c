@@ -2372,6 +2372,9 @@ static inline void hwp_vtx(const Pkg *P, const PPrim *q, float t, HwVertex *v) {
         for (size_t f = 0; f < sizeof(HwVertex) / sizeof(float); f++) o[f] = b[f] + (a[f] - b[f]) * u;
     }
 }
+#ifdef ROR_MAC_PROFILE
+#include "profile.h"
+#endif
 static Pkg *hwp_publish(const int *partner, int ok, int pic, int sx, int sy, int sw, int sh) {
     if (!hwp_maps_ready) { for (int i = 0; i < 64; i++) hwp_wmap[i] = hwp_wds[i] = -1; hwp_maps_ready = 1; }
     u64 k = hwp_seq + 1; Pkg *P = &hwp_pkg[k & 3];
@@ -2452,6 +2455,9 @@ static Pkg *hwp_publish(const int *partner, int ok, int pic, int sx, int sy, int
     P->dur_ns = (hwp_last_ideal && d >= 10000000ull && d <= 100000000ull) ? d : 2 * field_ns;
     hwp_last_ideal = hwp_ideal_ns;
     P->t_ns = hwp_ideal_ns + lead; hwp_lead_ms = (float)lead / 1e6f;
+#ifdef ROR_MAC_PROFILE
+    mp_event("package", k, P->ok, P->dur_ns, lead);
+#endif
     pthread_mutex_lock(&hwp_mx); P->seq = k; hwp_newest = P; pthread_mutex_unlock(&hwp_mx);
     for (int i = 0; i < HW_MAXRT; i++) if (hrt[i].used) hw_rt_save(hrt[i].hw, (int)(k & 3), 0);      /* as the next frame will find them */
     return P;
@@ -2778,6 +2784,10 @@ static void *hwp_thread(void *arg) {
             due = (due && due + 100000000ull > now ? due : now) + (fg_prev ? 2000000000ull : 1000000000ull) / (u64)limit;    /* frame generation: every second presented picture is rendered */
         }
         int fs = 0;                       /* FSR 3.1: this picture comes from the temporal upscaler */
+#ifdef ROR_MAC_PROFILE
+        uint64_t replay_cpu = mp_cpu();
+        mp_event("sample", cur->seq, (uint64_t)(t * 1000000), cur->ok, now > cur->t_ns ? now - cur->t_ns : 0);
+#endif
         if (hw_fsr3 && linear == 3) {
             if (cur->f_ok && dw > 0 && dh > 0) fs = hwf_render(cur, t, 0, dw, dh);
             if (!fs) hwf_reset = 1;
@@ -2818,6 +2828,9 @@ static void *hwp_thread(void *arg) {
         hw_present(cur->pic_w, cur->sx, cur->sy, cur->sw, cur->sh, dx, dy, dw, dh, ww, wh, linear, sat64);
         hwg_grab_after((int)(t * 100.0f));
         u64 t2 = plat_time_ns();
+#ifdef ROR_MAC_PROFILE
+        mp_event("replay", cur->seq, t1 - now, t2 - t1, mp_cpu() - replay_cpu);
+#endif
         render_ns += t2 - now; presents++;
         { static int trace = -1, ntr; if (trace < 0) trace = getenv("ROR_HW_PRESENT_TRACE") ? atoi(getenv("ROR_HW_PRESENT_TRACE")) : 0;
           if (trace && (int)g_gs_frames >= trace && ntr < 400) { ntr++; rt_log("[ptrace] at %.2f ms: pkg %llu t=%.2f ok=%d prims=%d; draw %.2f ms, present %.2f ms; next pkg in %.1f ms\n", now / 1e6, (unsigned long long)cur->seq, t, cur->ok, cur->n, (t1 - now) / 1e6, (t2 - t1) / 1e6, next ? ((double)next->t_ns - (double)now) / 1e6 : -1.0); } }

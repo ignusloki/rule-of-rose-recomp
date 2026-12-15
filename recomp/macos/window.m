@@ -6,6 +6,9 @@
 #include <stdatomic.h>
 #include "plat.h"
 #include "gs.h"
+#ifdef ROR_MAC_PROFILE
+#include "profile.h"
+#endif
 
 static NSWindow *window;
 static CAMetalLayer *metal;
@@ -23,11 +26,22 @@ static int timings;
 @end
 @implementation PlayerMetalLayer
 - (id<CAMetalDrawable>)nextDrawable {
+#ifdef ROR_MAC_PROFILE
+    uint64_t before = mp_now();
+#endif
     id<CAMetalDrawable> drawable = [super nextDrawable];
     if (timings && drawable) {
+#ifdef ROR_MAC_PROFILE
+        uint64_t number = ++acquired;
+        mp_event("drawable", number, mp_now() - before, 0, 0);
+#else
         ++acquired;
+#endif
         [drawable addPresentedHandler:^(id<MTLDrawable> d) {
             double time = d.presentedTime;
+#ifdef ROR_MAC_PROFILE
+            mp_event("display", number, time > 0 ? (uint64_t)(time * 1e9) : 0, 0, 0);
+#endif
             if (time <= 0) return;
             unsigned long ns = (unsigned long)(time * 1e9);
             unsigned long first = atomic_load(&first_ns);
@@ -181,7 +195,16 @@ void vwin_show(const u32 *px, int w, int h) {
                   sourceSize:MTLSizeMake(w,h,1) toTexture:drawable.texture destinationSlice:0
             destinationLevel:0 destinationOrigin:MTLOriginMake(0,0,0)];
         [blit endEncoding];
+#ifdef ROR_MAC_PROFILE
+        uint64_t number = atomic_load(&acquired);
+        if (mp_field() && getenv("ROR_MAC_HASH"))
+            mp_event("pixels", number, mp_hash(px, (size_t)w * h * 4), w, h);
+#endif
         [cmd addCompletedHandler:^(id<MTLCommandBuffer> done) {
+#ifdef ROR_MAC_PROFILE
+            if (done.GPUEndTime > done.GPUStartTime && done.GPUStartTime > 0)
+                mp_event("blit", number, (uint64_t)((done.GPUEndTime - done.GPUStartTime) * 1e9), 0, 0);
+#endif
             if (done.status == MTLCommandBufferStatusError) {
                 ++failed;
                 fprintf(stderr, "[metal] %s\n", done.error.localizedDescription.UTF8String);

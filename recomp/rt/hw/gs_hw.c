@@ -79,6 +79,10 @@ static void *lib_sym(void *l, const char *n) { return dlsym(l, n); }
     X(CmdClearDepthStencilImage) X(CmdSetBlendConstants) X(CreateSwapchainKHR) X(DestroySwapchainKHR) X(GetSwapchainImagesKHR) \
     X(AcquireNextImageKHR) X(QueuePresentKHR) X(CreateSemaphore) X(DeviceWaitIdle) X(CmdClearColorImage)
 #define X(n) static PFN_vk##n vk##n;
+#ifdef ROR_MAC_PROFILE
+#define PROFILE_FNS(X) X(CreateQueryPool) X(CmdWriteTimestamp) X(CmdResetQueryPool) X(GetQueryPoolResults)
+PROFILE_FNS(X)
+#endif
 VKFN(X) VKDFN(X)
 #undef X
 
@@ -169,10 +173,16 @@ static uint32_t mem_type(uint32_t bits, VkMemoryPropertyFlags want) {
         if ((bits & (1u << i)) && (memprops.memoryTypes[i].propertyFlags & want) == want) return i;
     die("memory type", 0); return 0;
 }
+#ifdef ROR_MAC_PROFILE
+#include "profile_gpu.h"
+#endif
 static void begin_cb(void) {
     if (recording) return;
     VkCommandBufferBeginInfo bi = { VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO, 0, VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT, 0 };
     CHECK(vkBeginCommandBuffer(cb, &bi));
+#ifdef ROR_MAC_PROFILE
+    mp_begin_gpu();
+#endif
     recording = 1;
 }
 static void end_rendering(void) { if (rendering) { vkCmdEndRendering(cb); rendering = 0; } }
@@ -326,6 +336,9 @@ int hw_device_discrete(void) { return dev_discrete; }
 /* Per-thread recording state: called by hw_start for the game thread and by
  * any other thread before it uses the layer. */
 void hw_thread_init(void) {
+#ifdef ROR_MAC_PROFILE
+    mp_start_gpu();
+#endif
     VkCommandPoolCreateInfo pci = { VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO, 0, VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT, qfam };
     CHECK(vkCreateCommandPool(dev, &pci, 0, &pool));
     VkCommandBufferAllocateInfo cai = { VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO, 0, pool, VK_COMMAND_BUFFER_LEVEL_PRIMARY, 1 };
@@ -457,6 +470,9 @@ int hw_start(int scale) {
     if (sl_on) { PFN_vkGetDeviceProcAddr g = (PFN_vkGetDeviceProcAddr)lib_sym(l, "vkGetDeviceProcAddr"); if (g) vkGetDeviceProcAddr = g; }
 #endif
 #define X(n) vk##n = (PFN_vk##n)vkGetDeviceProcAddr(dev, "vk" #n);
+#ifdef ROR_MAC_PROFILE
+    PROFILE_FNS(X)
+#endif
     VKDFN(X)
 #undef X
     N = scale < 1 ? 1 : scale > 8 ? 8 : scale;
@@ -495,9 +511,15 @@ int hw_start(int scale) {
 
 static void emit_batch(void);
 static void wait_fence(VkFence f) {
+#ifdef ROR_MAC_PROFILE
+    uint64_t wait_begin = mp_now();
+#endif
     struct timespec a, b; clock_gettime(CLOCK_MONOTONIC, &a);
     CHECK(vkWaitForFences(dev, 1, &f, 1, ~0ull));
     clock_gettime(CLOCK_MONOTONIC, &b);
+#ifdef ROR_MAC_PROFILE
+    mp_event("fence", is_game, mp_now() - wait_begin, 0, 0);
+#endif
     if (is_game) hw_stat_wait_ns += (uint64_t)((b.tv_sec - a.tv_sec) * 1000000000ll + (b.tv_nsec - a.tv_nsec));
 }
 /* Textures given up: destroy the ones no submission and no retained draw list can still use. */
@@ -513,6 +535,9 @@ static void reap_textures(void) {
 }
 /* The oldest command buffer in flight is done (the caller has waited, or seen its fence signalled). */
 static void retire_oldest(void) {
+#ifdef ROR_MAC_PROFILE
+    mp_done_gpu(flights[0].serial);
+#endif
     if (is_game) { pthread_mutex_lock(&sh_mx); sh_done = flights[0].serial; sh_fl[0] = sh_fl[1]; if (sh_n) sh_n--; }
     CHECK(vkResetFences(dev, 1, &flights[0].fence));
     if (is_game) pthread_mutex_unlock(&sh_mx);
@@ -541,12 +566,24 @@ static void submit_cb(VkSemaphore wait, VkSemaphore signal, int async) {
     emit_batch();
     if (!recording) { if (!async) wait_inflight(); return; }
     end_rendering();
+#ifdef ROR_MAC_PROFILE
+    mp_end_gpu();
+#endif
     CHECK(vkEndCommandBuffer(cb));
     VkPipelineStageFlags ws = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
     VkSubmitInfo si = { VK_STRUCTURE_TYPE_SUBMIT_INFO, 0, wait ? 1u : 0u, &wait, &ws, 1, &cb, signal ? 1u : 0u, &signal };
+#ifdef ROR_MAC_PROFILE
+    uint64_t before = mp_now();
+#endif
     pthread_mutex_lock(&qm[qi]);
+#ifdef ROR_MAC_PROFILE
+    uint64_t locked = mp_now();
+#endif
     VkResult sr = vkQueueSubmit(queues[qi], 1, &si, fence);
     pthread_mutex_unlock(&qm[qi]);
+#ifdef ROR_MAC_PROFILE
+    mp_event("submit", is_game, mp_now() - locked, locked - before, rec_serial);
+#endif
     CHECK(sr);
     recording = 0; cur_rt = cur_ds = -1;
     if (async) {
@@ -564,6 +601,9 @@ static void submit_cb(VkSemaphore wait, VkSemaphore signal, int async) {
     } else {
         wait_inflight();
         wait_fence(fence);
+#ifdef ROR_MAC_PROFILE
+        mp_done_gpu(rec_serial);
+#endif
         CHECK(vkResetFences(dev, 1, &fence));
         CHECK(vkResetCommandBuffer(cb, 0));
         done_serial = rec_serial++;
@@ -1571,6 +1611,10 @@ void hw_present(int rt, int sx, int sy, int sw, int sh, int dx, int dy, int dw, 
     if (!swp) return;
     uint32_t idx = 0;
     VkSemaphore sem_acq = sem_acq_[sem_k % SW_SEMS], sem_done = sem_done_[sem_k % SW_SEMS];
+#ifdef ROR_MAC_PROFILE
+    uint64_t acquire = mp_now();
+    ++mp_picture;
+#endif
     VkResult ar = vkAcquireNextImageKHR(dev, swp, ~0ull, sem_acq, VK_NULL_HANDLE, &idx);
     if (ar == VK_ERROR_OUT_OF_DATE_KHR) {
         hw_flush();
@@ -1579,12 +1623,35 @@ void hw_present(int rt, int sx, int sy, int sw, int sh, int dx, int dy, int dw, 
         ar = vkAcquireNextImageKHR(dev, swp, ~0ull, sem_acq, VK_NULL_HANDLE, &idx);
     }
     if (ar != VK_SUCCESS && ar != VK_SUBOPTIMAL_KHR) { present_failed(2, (int)ar); return; }
+#ifdef ROR_MAC_PROFILE
+    mp_event("acquire", is_game, mp_now() - acquire, mp_picture, idx);
+#endif
     emit_batch(); end_rendering(); begin_cb();
     Rt *r = rt >= 0 ? &rts[rt] : 0;
     if (r) to_layout(&r->col, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
     sw_barrier(swimg[idx], VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
     present_draw(r, swview[idx], (int)swext.width, (int)swext.height, 0, sx, sy, sw, sh, dx, dy, dw, dh, linear, sat64);
     int grabbed = 0;
+#ifdef ROR_MAC_PROFILE
+    if (!grab_want && sw_can_grab && mp_field() && getenv("ROR_MAC_HASH")) {
+        size_t bytes = (size_t)swext.width * swext.height * 4;
+        if (!mp_buf && bytes <= (16u << 20)) {
+            mp_stride = (bytes + 4095) & ~(size_t)4095;
+            buf_create(&mp_buf, &mp_memory, &mp_map, 3 * mp_stride, VK_BUFFER_USAGE_TRANSFER_DST_BIT);
+        }
+        if (mp_buf && bytes <= mp_stride) {
+            unsigned i = rec_serial % 3;
+            mp_slot[i].width = swext.width;
+            mp_slot[i].height = swext.height;
+            mp_slot[i].picture = mp_picture;
+            VkBufferImageCopy copy = { mp_stride * i, 0, 0, { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 },
+                                       { 0, 0, 0 }, { swext.width, swext.height, 1 } };
+            sw_barrier(swimg[idx], VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+            vkCmdCopyImageToBuffer(cb, swimg[idx], VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, mp_buf, 1, &copy);
+            sw_barrier(swimg[idx], VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+        }
+    }
+#endif
     if (grab_want && sw_can_grab && roff + (size_t)swext.width * swext.height * 4 <= rcap) {       /* copy of exactly what is presented */
         sw_barrier(swimg[idx], VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
         VkBufferImageCopy bc = { roff, 0, 0, { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 }, { 0, 0, 0 }, { swext.width, swext.height, 1 } };
@@ -1596,9 +1663,15 @@ void hw_present(int rt, int sx, int sy, int sw, int sh, int dx, int dy, int dw, 
     sem_k++;
     submit_cb(sem_acq, sem_done, async_on && is_game && !grabbed);
     VkPresentInfoKHR pi = { VK_STRUCTURE_TYPE_PRESENT_INFO_KHR, 0, 1, &sem_done, 1, &swp, &idx, 0 };
+#ifdef ROR_MAC_PROFILE
+    uint64_t start_present = mp_now();
+#endif
     pthread_mutex_lock(&qm[qi]);
     VkResult pr = vkQueuePresentKHR(queues[qi], &pi);
     pthread_mutex_unlock(&qm[qi]);
+#ifdef ROR_MAC_PROFILE
+    mp_event("present", is_game, mp_now() - start_present, mp_picture, idx);
+#endif
     if (pr != VK_SUCCESS && pr != VK_SUBOPTIMAL_KHR && pr != VK_ERROR_OUT_OF_DATE_KHR) present_failed(3, (int)pr);
 }
 static void need_staging(size_t bytes) { if (soff + bytes > slimit) hw_flush(); if (bytes > st_cap) die("staging too small", 0); }

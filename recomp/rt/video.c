@@ -289,9 +289,17 @@ static void perf_tick(void) {
     t->starved += a->starved; if (a->amin < t->amin) t->amin = a->amin;
     memset(a, 0, sizeof *a); a->amin = 100.0;
 }
+#ifdef ROR_MAC_PROFILE
+#include "profile.h"
+#endif
 void video_present(void) {
     u32 *px = 0; int w = 0, h = 0;
     frame_no++;
+#ifdef ROR_MAC_PROFILE
+    u64 pictures, skipped;
+    gs_frameskip_stats(&skipped, &pictures);
+    mp_tick(frame_no, pictures, skipped, g_gs_prims);
+#endif
     perf_tick();
     u64 perf_in = plat_time_ns(), perf_gw = &hw_stat_wait_ns ? hw_stat_wait_ns : 0;
     { static int trace = -1; static u64 last, lastc; u64 t = plat_time_ns(), c = plat_cpu_ns();      /* ROR_STALLTRACE=frame: log late vblanks */
@@ -461,6 +469,9 @@ void video_present(void) {
         exit(0);
     }
     perf_show_ns += plat_time_ns() - perf_in; perf_show_gpu += (&hw_stat_wait_ns ? hw_stat_wait_ns : 0) - perf_gw; perf_paced = !no_sync && !fast;
+#ifdef ROR_MAC_PROFILE
+    mp_event("work", mp_cpu(), perf_show_ns, g_perf[3], g_perf[8]);
+#endif
     if (!no_sync && !fast) {                         /* pace to the field rate */
         u64 now = plat_time_ns();
         if (!pace_next) pace_next = now;
@@ -484,5 +495,8 @@ void video_present(void) {
         if (ahead > 0) { plat_sleep_until(pace_next); perf_sleep_ns += plat_time_ns() - now; }
         else if (ahead < -200000000ll) pace_next = now;
         if (ahead < 0) perf_slip = (u64)-ahead;
+#ifdef ROR_MAC_PROFILE
+        mp_event("pace", mp_cpu(), perf_sleep_ns, perf_slip, ahead < -200000000ll);
+#endif
     }
 }

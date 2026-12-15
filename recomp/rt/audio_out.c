@@ -25,6 +25,9 @@
  * Env: ROR_WAV=path  dump everything mixed;  ROR_NOAUDIO=1  no device. */
 #include "rt.h"
 #include "plat.h"
+#ifdef ROR_MAC_PROFILE
+#include "profile.h"
+#endif
 
 void rxsnd_mix(s16 *out, int frames);
 void audio_init(int realtime);
@@ -117,6 +120,9 @@ static void slow_play(const s16 *pcm, int n) {
         memmove(slow_q, slow_q + FRAMES_PER_CALL * 2, (size_t)slow_qn * 4);
     }
 done:
+#ifdef ROR_MAC_PROFILE
+    mp_event("mix", n, slow_stretching, (u64)(ratio * 1000000.0), slow_qn);
+#endif
     slow_prev[0] = pcm[(n - 1) * 2]; slow_prev[1] = pcm[(n - 1) * 2 + 1];
 }
 

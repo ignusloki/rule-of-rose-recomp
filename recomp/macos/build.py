@@ -133,6 +133,9 @@ def build(args):
         sources = [RT / (s + '.c') for s in SOURCES]
         sources.append(RT / 'hw/gs_hw.c')
         flags += ['-DGS_HW', '-I', mvk / 'include']
+        if args.profile:
+            flags += ['-DROR_MAC_PROFILE', '-I', MAC]
+            sources.append(MAC / 'profile.c')
         sources += [MAC / f for f in ('platform.c', 'context.S', 'window.m', 'paths.m', 'audio.c', 'gamepad.m')]
         sources += sorted(gen.glob('fn_*.c'))
 
@@ -149,7 +152,7 @@ def build(args):
         contents = app / 'Contents'
         binary = contents / 'MacOS/ror'
         binary.parent.mkdir(parents=True)
-        run('clang', *target, *objects, *gpu_link(mvk), '-o', binary)
+        run('clang', *target, *objects, *gpu_link(mvk), *(['-lz'] if args.profile else []), '-o', binary)
         info = dict(CFBundleExecutable='ror', CFBundleName='Rule of Rose', CFBundlePackageType='APPL',
                     CFBundleIdentifier='org.ruleofrose.recomp.' + args.game, CFBundleVersion='1',
                     NSHighResolutionCapable=True, LSMinimumSystemVersion='12.0')
@@ -186,6 +189,7 @@ if __name__ == '__main__':
     parser.add_argument('--game', choices=[g['key'] for g in games.GAMES], default='ntsc')
     parser.add_argument('--arch', choices=('arm64', 'x86_64'), default=platform.machine())
     parser.add_argument('--jobs', type=int, default=min(4, os.cpu_count() or 1))
+    parser.add_argument('--profile', action='store_true', help='include optional Metal, audio and field timing probes')
     options = parser.parse_args()
     if options.jobs < 1:
         parser.error('--jobs must be positive')
