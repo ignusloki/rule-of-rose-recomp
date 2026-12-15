@@ -25,6 +25,7 @@ import games
 SOURCES = """audio_out chd dmac gif gs hw interp iop iop_dbc iop_mc iop_rxsnd ipu iso
              kernel main mem pad pad_ps plat_posix post sif support video vif vinterp vu wide""".split()
 FRAMEWORKS = 'AppKit Metal QuartzCore GameController UniformTypeIdentifiers AudioToolbox'.split()
+FRAMEWORKS += ['Foundation', 'CoreGraphics', 'IOSurface', 'IOKit']
 FLAGS = ['-mmacosx-version-min=12.0', '-O2', '-fwrapv', '-fno-strict-aliasing',
          '-fno-math-errno', '-ffp-contract=off', '-Wall', '-Wno-unused-label',
          '-Wno-unused-variable', '-Wno-unused-but-set-variable', '-I', RT]
@@ -80,6 +81,20 @@ def prepare_chd(work):
     return lib
 
 
+def prepare_moltenvk(work):
+    # Use the public-API macOS build and its matching Vulkan headers.
+    archive = DEPS / 'MoltenVK-1.4.2-macos.tar'
+    dependency(archive, 'https://github.com/KhronosGroup/MoltenVK/releases/download/v1.4.2/MoltenVK-macos.tar',
+               'f95765a6229cb7b915990a2890ce12ebe36a730b021545d3d52ae69ce4c4024e')
+    run('/usr/bin/tar', '-xf', archive, '-C', work)
+    return work / 'MoltenVK' / 'MoltenVK'
+
+
+def gpu_link(mvk):
+    library = mvk / 'static/MoltenVK.xcframework/macos-arm64_x86_64/libMoltenVK.a'
+    return [library, '-lc++', *[arg for f in FRAMEWORKS for arg in ('-framework', f)]]
+
+
 def build(args):
     disc = args.disc.resolve(strict=True)
     game = games.by_key(args.game)
@@ -90,6 +105,7 @@ def build(args):
     with tempfile.TemporaryDirectory(dir=out, prefix='prepare-') as tmp:
         work = Path(tmp)
         lib = prepare_chd(work)
+        mvk = prepare_moltenvk(work)
         flags = [*FLAGS, '-I', lib, '-I', lib / 'include', '-I', neon]
         elf = work / game['elf']
         gen = work / 'gen'
@@ -115,6 +131,8 @@ def build(args):
 
         target = ['-arch', arch, '-mmacosx-version-min=12.0']
         sources = [RT / (s + '.c') for s in SOURCES]
+        sources.append(RT / 'hw/gs_hw.c')
+        flags += ['-DGS_HW', '-I', mvk / 'include']
         sources += [MAC / f for f in ('platform.c', 'context.S', 'window.m', 'paths.m', 'audio.c', 'gamepad.m')]
         sources += sorted(gen.glob('fn_*.c'))
 
@@ -131,8 +149,7 @@ def build(args):
         contents = app / 'Contents'
         binary = contents / 'MacOS/ror'
         binary.parent.mkdir(parents=True)
-        frameworks = [arg for f in FRAMEWORKS for arg in ('-framework', f)]
-        run('clang', *target, *objects, *frameworks, '-o', binary)
+        run('clang', *target, *objects, *gpu_link(mvk), '-o', binary)
         info = dict(CFBundleExecutable='ror', CFBundleName='Rule of Rose', CFBundlePackageType='APPL',
                     CFBundleIdentifier='org.ruleofrose.recomp.' + args.game, CFBundleVersion='1',
                     NSHighResolutionCapable=True, LSMinimumSystemVersion='12.0')
@@ -141,6 +158,7 @@ def build(args):
         notices.mkdir()
         shutil.copyfile(ROOT / 'LICENSE', notices / 'LICENSE.txt')
         shutil.copyfile(lib / 'LICENSE.txt', notices / 'libchdr.txt')
+        shutil.copyfile(mvk.parent / 'LICENSE', notices / 'MoltenVK.txt')
         lzma, = (lib / 'deps').glob('lzma-*/LICENSE')
         shutil.copyfile(lzma, notices / 'lzma.txt')
         for name in ('zstd-license.txt', 'miniz-license.txt'):

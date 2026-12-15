@@ -95,7 +95,8 @@ void vwin_size(int *w, int *h);                     /* current size of the drawa
 /* Show a w*h image of 0x00RRGGBB pixels 1:1 (it is made at the vwin_size size). */
 void vwin_show(const u32 *px, int w, int h);
 void vwin_flush(void);
-/* Native handles for a Vulkan surface: X11 Display* and Window, or Windows HINSTANCE and HWND. */
+/* Vulkan surface handles: X11 Display* and Window, Windows HINSTANCE and HWND,
+ * or a borrowed CAMetalLayer and NULL on macOS. */
 void vwin_native(void **a, void **b);
 int  vwin_refresh_hz(void);                         /* refresh rate of the display the window is on (60 if unknown) */
 

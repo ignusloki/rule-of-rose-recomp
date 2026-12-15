@@ -33,7 +33,12 @@ void video_script(const char *s) {
 }
 
 static int win_scale = 2, res_w, res_h, want_fullscreen, post_shots;
+#if defined(__APPLE__) && defined(GS_HW)
+/* Start at native GS resolution. --renderer software is the reference path. */
+static int want_gpu = 1, gpu_internal = 1, gpu_vsync = 1, gpu_swap;
+#else
 static int want_gpu, gpu_internal = 4, gpu_vsync = 1, gpu_swap;      /* --renderer gpu, --internal, --vsync; gpu_swap: presenting through the swapchain */
+#endif
 static int gpu_fps, gpu_interp;          /* --fps: 0 off, -1 display rate, N; gpu_interp: the presenter thread is running */
 static int want_fsr3;                    /* --filter fsr3 (1) / dlss (2): temporal upscaling on the GPU renderer, FSR 3.1 or DLSS; everywhere else it is --filter fsr */
 static int want_fg;                      /* --framegen fsr (1) / dlss (2): frame generation on the GPU renderer */

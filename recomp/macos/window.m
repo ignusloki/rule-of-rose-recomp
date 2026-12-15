@@ -1,10 +1,11 @@
-/* AppKit owns the window on the main thread. The upstream software GS and
- * postprocessor supply 0x00RRGGBB pixels at the requested drawable size. */
+/* The hardware GS presents directly to the AppKit window's Metal layer.
+ * The software renderer keeps its original buffer-to-texture path. */
 #import <AppKit/AppKit.h>
 #import <Metal/Metal.h>
 #import <QuartzCore/CAMetalLayer.h>
 #include <stdatomic.h>
 #include "plat.h"
+#include "gs.h"
 
 static NSWindow *window;
 static CAMetalLayer *metal;
@@ -12,8 +13,33 @@ static id<MTLCommandQueue> queue;
 static id<MTLBuffer> staging[3];
 static id<MTLCommandBuffer> pending[3];
 static unsigned slot;
-static atomic_ulong submitted, presented, failed;
+static atomic_ulong acquired, presented, failed;
+static atomic_ulong first_ns, last_ns;
 static int timings;
+
+/* Observe drawables here so the direct swapchain and software blitter use
+ * the same measurement. An acquired drawable need not reach the display. */
+@interface PlayerMetalLayer : CAMetalLayer
+@end
+@implementation PlayerMetalLayer
+- (id<CAMetalDrawable>)nextDrawable {
+    id<CAMetalDrawable> drawable = [super nextDrawable];
+    if (timings && drawable) {
+        ++acquired;
+        [drawable addPresentedHandler:^(id<MTLDrawable> d) {
+            double time = d.presentedTime;
+            if (time <= 0) return;
+            unsigned long ns = (unsigned long)(time * 1e9);
+            unsigned long first = atomic_load(&first_ns);
+            while ((!first || first > ns) && !atomic_compare_exchange_weak(&first_ns, &first, ns)) {}
+            unsigned long last = atomic_load(&last_ns);
+            while (last < ns && !atomic_compare_exchange_weak(&last_ns, &last, ns)) {}
+            ++presented;
+        }];
+    }
+    return drawable;
+}
+@end
 
 @interface PlayerDelegate : NSObject <NSWindowDelegate>
 @end
@@ -23,8 +49,13 @@ static int timings;
 static PlayerDelegate *delegate;
 
 static void stats(void) {
-    fprintf(stderr, "[metal] submitted %lu, positive display timestamps %lu, errors %lu\n",
-            atomic_load(&submitted), atomic_load(&presented), atomic_load(&failed));
+    unsigned long count = atomic_load(&presented);
+    unsigned long start = atomic_load(&first_ns), end = atomic_load(&last_ns);
+    fprintf(stderr, "[metal] acquired %lu, positive display timestamps %lu, blit errors %lu\n",
+            atomic_load(&acquired), count, atomic_load(&failed));
+    if (count > 1 && end > start)
+        fprintf(stderr, "[metal] %.2f presentations/s over %.3f s\n",
+                (count - 1) * 1e9 / (end - start), (end - start) / 1e9);
 }
 
 int vwin_open(int w, int h, int fullscreen) {
@@ -49,7 +80,7 @@ int vwin_open(int w, int h, int fullscreen) {
         window.releasedWhenClosed = NO;
         delegate = [PlayerDelegate new];
         window.delegate = delegate;
-        metal = [CAMetalLayer layer];
+        metal = [PlayerMetalLayer layer];
         metal.device = device;
         metal.pixelFormat = MTLPixelFormatBGRA8Unorm;
         metal.framebufferOnly = NO; /* allow the buffer-to-texture blit */
@@ -57,13 +88,19 @@ int vwin_open(int w, int h, int fullscreen) {
         metal.allowsNextDrawableTimeout = YES;
         window.contentView.wantsLayer = YES;
         window.contentView.layer = metal;
+        /* MoltenVK derives the surface extent from layer bounds in points
+         * times contentsScale. A Retina view must agree before the first
+         * swapchain is created, and after moving between displays. */
+        metal.contentsScale = scale;
+        metal.drawableSize = CGSizeMake(w, h);
         [window center];
         [window makeKeyAndOrderFront:nil];
         [NSApp activateIgnoringOtherApps:YES];
         if (fullscreen) [window toggleFullScreen:nil];
         timings = getenv("ROR_METAL_TIMING") != NULL;
         if (timings) atexit(stats);
-        fprintf(stderr, "[metal] software GS on %s\n", device.name.UTF8String);
+        fprintf(stderr, "[metal] %s GS, window device %s\n",
+                gs_hw_active() ? "hardware" : "software", device.name.UTF8String);
         return 1;
     }
 }
@@ -107,6 +144,8 @@ void vwin_pump(u16 *buttons) {
 void vwin_size(int *w, int *h) {
     @autoreleasepool {
         NSView *view = window.contentView;
+        CGFloat scale = window.backingScaleFactor;
+        if (scale > 0 && metal.contentsScale != scale) metal.contentsScale = scale;
         NSSize size = [view convertRectToBacking:view.bounds].size;
         *w = (int)size.width;
         *h = (int)size.height;
@@ -148,20 +187,17 @@ void vwin_show(const u32 *px, int w, int h) {
                 fprintf(stderr, "[metal] %s\n", done.error.localizedDescription.UTF8String);
             }
         }];
-        if (timings) {
-            [drawable addPresentedHandler:^(id<MTLDrawable> d) {
-                if (d.presentedTime > 0) ++presented;
-            }];
-        }
         [cmd presentDrawable:drawable];
         [cmd commit];
-        ++submitted;
         pending[slot] = cmd;
         slot = (slot + 1) % 3;
     }
 }
 void vwin_flush(void) {}
-void vwin_native(void **a, void **b) { *a = *b = NULL; } /* No Vulkan surface. */
+void vwin_native(void **a, void **b) {
+    *a = (__bridge void *)metal;
+    *b = NULL;
+}
 int vwin_refresh_hz(void) {
     @autoreleasepool {
         NSInteger hz = window.screen.maximumFramesPerSecond;

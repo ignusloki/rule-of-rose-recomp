@@ -11,7 +11,15 @@
  * Shaders: gs.vert / gs.frag / blit.vert / blit.frag in this directory,
  * compiled into gs_hw_spv.h by recomp/tools/gshw-shaders.sh. */
 #define VK_NO_PROTOTYPES
+#ifdef __APPLE__
+#include <vulkan/vulkan_core.h>
+#include <vulkan/vulkan_metal.h>
+/* Link the universal MoltenVK archive directly. The runtime keeps the same
+ * function table as the PC build without needing an installed loader. */
+extern PFN_vkVoidFunction vkGetInstanceProcAddr(VkInstance, const char *);
+#else
 #include "../../../tools/vulkan/Vulkan-Headers-1.3.290/include/vulkan/vulkan_core.h"
+#endif
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -43,6 +51,8 @@ static VkQueue queues[2]; static int nqueues; static TL int qi;
 #define PLATFORM_SURFACE_STYPE 1000009000
 static void *lib_open(void) { return LoadLibraryA("vulkan-1.dll"); }
 static void *lib_sym(void *l, const char *n) { return (void *)GetProcAddress((HMODULE)l, n); }
+#elif defined(__APPLE__)
+#define PLATFORM_SURFACE_EXT VK_EXT_METAL_SURFACE_EXTENSION_NAME
 #else
 #include <dlfcn.h>
 #define PLATFORM_SURFACE_EXT "VK_KHR_xlib_surface"
@@ -108,7 +118,7 @@ static int async_on;
 /* The game thread's submissions as other threads may see them (hw_serial_done): the fences in flight and the
  * last number known complete. The game thread changes them, and resets a fence, only under sh_mx. */
 static pthread_mutex_t sh_mx = PTHREAD_MUTEX_INITIALIZER; static struct { VkFence fence; uint64_t serial; } sh_fl[2]; static int sh_n; static uint64_t sh_done;
-static VkPhysicalDeviceMemoryProperties memprops; static char devname[256];
+static VkPhysicalDeviceMemoryProperties memprops; static char gs_device_name[256];
 static PFN_vkGetInstanceProcAddr gipa; static int have_surface_ext, have_swapchain_ext;
 static VkSurfaceKHR surf; static VkSwapchainKHR swp; static VkImage swimg[8]; static VkImageView swview[8]; static uint32_t nsw;
 static VkFormat swfmt; static VkExtent2D swext; static int sw_vsync;
@@ -311,7 +321,7 @@ static VkPipeline pipeline_new(uint32_t key) {
 }
 
 static int dev_discrete;
-const char *hw_device_name(void) { return devname; }
+const char *hw_device_name(void) { return gs_device_name; }
 int hw_device_discrete(void) { return dev_discrete; }
 /* Per-thread recording state: called by hw_start for the game thread and by
  * any other thread before it uses the layer. */
@@ -341,10 +351,14 @@ int hw_start(int scale) {
     /* DLSS: Vulkan is reached through NVIDIA's sl.interposer.dll, initialised before any Vulkan call. It hands out
      * the functions of vulkan-1.dll except the few it intercepts (instance, device and swapchain creation, present). */
     void *l = sl_want ? sl_open() : 0;
+#ifdef __APPLE__
+    gipa = vkGetInstanceProcAddr;
+#else
     if (!l) l = lib_open();
     if (!l) return 0;
     gipa = (PFN_vkGetInstanceProcAddr)lib_sym(l, "vkGetInstanceProcAddr");
     if (!gipa) return 0;
+#endif
     PFN_vkCreateInstance create = (PFN_vkCreateInstance)gipa(0, "vkCreateInstance");
     PFN_vkEnumerateInstanceExtensionProperties enumext = (PFN_vkEnumerateInstanceExtensionProperties)gipa(0, "vkEnumerateInstanceExtensionProperties");
     VkApplicationInfo ai = { VK_STRUCTURE_TYPE_APPLICATION_INFO, 0, "gs", 1, "gs_hw", 1, VK_API_VERSION_1_3 };
@@ -373,7 +387,7 @@ int hw_start(int scale) {
         VkPhysicalDeviceFeatures2 f2 = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, &f13 };
         vkGetPhysicalDeviceFeatures2(pd[i], &f2);
         if (!f2.features.dualSrcBlend || !f13.dynamicRendering) { fprintf(stderr, "[gs_hw] device %u lacks a needed feature\n", i); continue; }
-        if (want >= 0 ? (int)i == want : (best < 0 || p.deviceType == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU)) { best = (int)i; snprintf(devname, sizeof devname, "%s", p.deviceName); dev_discrete = p.deviceType == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU; have_depth_clamp = f2.features.depthClamp != 0; }
+        if (want >= 0 ? (int)i == want : (best < 0 || p.deviceType == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU)) { best = (int)i; snprintf(gs_device_name, sizeof gs_device_name, "%s", p.deviceName); dev_discrete = p.deviceType == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU; have_depth_clamp = f2.features.depthClamp != 0; }
     }
     if (best < 0) return 0;
     phys = pd[best];
@@ -393,7 +407,7 @@ int hw_start(int scale) {
     early_z = have_depth_clamp && !getenv("ROR_HW_NO_EARLYZ");
     VkDeviceCreateInfo di = { VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO, &ef };
     di.queueCreateInfoCount = 1; di.pQueueCreateInfos = &qi;
-    static const char *dev_ext[5] = { "VK_KHR_swapchain" };
+    static const char *dev_ext[6] = { "VK_KHR_swapchain" };
     /* FSR 3.1 (only when asked for; the device is created exactly as before otherwise): the
      * FidelityFX Vulkan backend picks its shader variants from what the physical device
      * supports (half floats, 16-bit integers, wave size control), so what is supported of
@@ -404,15 +418,17 @@ int hw_start(int scale) {
     VkPhysicalDeviceVulkan12Features e12 = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES };
     VkPhysicalDeviceCooperativeMatrixFeaturesKHR ecm = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_COOPERATIVE_MATRIX_FEATURES_KHR };
     struct { VkStructureType sType; void *pNext; VkBool32 shaderFloat8; } ef8 = { (VkStructureType)1000567000 /* PHYSICAL_DEVICE_SHADER_FLOAT8_FEATURES_EXT */, 0, 0 };
-    {   static VkExtensionProperties ep[512]; uint32_t ne = 512; int have_cm = 0, have_f8 = 0, nx = 0;
+    {   static VkExtensionProperties ep[512]; uint32_t ne = 512; int have_cm = 0, have_f8 = 0, nx = 0, portability = 0;
         if (vkEnumerateDeviceExtensionProperties(phys, 0, &ne, ep) >= 0)
             for (uint32_t i = 0; i < ne; i++) {
                 if (have_surface_ext && !strcmp(ep[i].extensionName, dev_ext[0])) have_swapchain_ext = 1;
+                if (!strcmp(ep[i].extensionName, "VK_KHR_portability_subset")) portability = 1;
                 if (!strcmp(ep[i].extensionName, "VK_KHR_cooperative_matrix")) have_cm = 1;
                 if (!strcmp(ep[i].extensionName, "VK_EXT_shader_float8")) have_f8 = 1;
                 if (!strcmp(ep[i].extensionName, "VK_EXT_memory_budget") && getenv("ROR_HW_VRAMLOG")) vram_want = 1;
             }
         if (have_swapchain_ext) nx = 1;
+        if (portability) dev_ext[nx++] = "VK_KHR_portability_subset";
         if (vram_want) dev_ext[nx++] = "VK_EXT_memory_budget";
         if (fsr_want) {
             VkPhysicalDeviceVulkan13Features s13 = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES };
@@ -437,7 +453,9 @@ int hw_start(int scale) {
         if (nx) { di.enabledExtensionCount = (uint32_t)nx; di.ppEnabledExtensionNames = dev_ext; }
     }
     if (vkCreateDevice(phys, &di, 0, &dev) != VK_SUCCESS) return 0;
+#ifndef __APPLE__
     if (sl_on) { PFN_vkGetDeviceProcAddr g = (PFN_vkGetDeviceProcAddr)lib_sym(l, "vkGetDeviceProcAddr"); if (g) vkGetDeviceProcAddr = g; }
+#endif
 #define X(n) vk##n = (PFN_vk##n)vkGetDeviceProcAddr(dev, "vk" #n);
     VKDFN(X)
 #undef X
@@ -639,9 +657,15 @@ static int swap_create(int w, int h) {
 }
 int hw_swap_attach(void *a, void *b, int vsync) {
     if (!have_swapchain_ext) return 0;
+#ifdef __APPLE__
+    PFN_vkCreateMetalSurfaceEXT cs = (PFN_vkCreateMetalSurfaceEXT)gipa(inst, "vkCreateMetalSurfaceEXT");
+    VkMetalSurfaceCreateInfoEXT si = { VK_STRUCTURE_TYPE_METAL_SURFACE_CREATE_INFO_EXT, NULL, 0, a };
+    if (!a) return 0;
+#else
     typedef VkResult (VKAPI_PTR *CreateSurf)(VkInstance, const SurfaceInfo *, const VkAllocationCallbacks *, VkSurfaceKHR *);
     CreateSurf cs = (CreateSurf)gipa(inst, PLATFORM_SURFACE_FN);
     SurfaceInfo si = { (VkStructureType)PLATFORM_SURFACE_STYPE, 0, 0, a, b };
+#endif
     if (!cs || cs(inst, &si, 0, &surf) != VK_SUCCESS) return 0;
     VkBool32 ok = 0;
     vkGetPhysicalDeviceSurfaceSupportKHR(phys, qfam, surf, &ok);

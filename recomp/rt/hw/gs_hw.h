@@ -24,7 +24,8 @@ typedef struct HwState_ {
 } HwState;
 
 int  hw_start(int scale);                              /* 0: no usable Vulkan device */
-/* Presentation. a, b: Display* and Window (X11) or HINSTANCE and HWND (Windows). */
+/* Presentation. a, b: Display* and Window (X11), HINSTANCE and HWND (Windows)
+ * or a CAMetalLayer and NULL (macOS). */
 int  hw_swap_attach(void *a, void *b, int vsync);     /* vsync 0 off, 1 on without blocking, 2 on and blocking (FIFO); returns 0 if no swapchain is possible */
 void hw_present_opts(float rcas, int bloom);          /* RCAS constant for filter 2 (0 = off) and bloom strength 0..100 */
 void hw_grab_request(void);                           /* copy the next presented image ... */

@@ -1,14 +1,18 @@
 #!/usr/bin/env python3
 """Exercise the native macOS host and card service without a game image."""
+import argparse
 import os
 from pathlib import Path
 import platform
 import tempfile
 
-from build import FLAGS, MAC, RT, TOOLS, simd_headers, run
+from build import FLAGS, MAC, RT, TOOLS, gpu_link, prepare_moltenvk, simd_headers, run
 
 
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--gpu', action='store_true', help='also test offscreen drawing on a real Metal device')
+    args = parser.parse_args()
     flags = list(FLAGS)
     if platform.machine() == 'arm64':
         flags += ['-I', simd_headers('arm64')]
@@ -25,6 +29,11 @@ def main():
             run(work / 'mc_test', region, 'write', env=env)
             run(work / 'mc_test', region, 'read', env=env)
             print(region, 'memory card tests passed')
+        if args.gpu:
+            mvk = prepare_moltenvk(work)
+            run('clang', *flags, '-DGS_HW', '-I', mvk / 'include', MAC / 'test_gpu.c',
+                RT / 'hw/gs_hw.c', *gpu_link(mvk), '-o', work / 'gpu')
+            run(work / 'gpu')
 
 
 if __name__ == '__main__':
