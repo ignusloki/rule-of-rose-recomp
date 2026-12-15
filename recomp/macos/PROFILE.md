@@ -69,6 +69,11 @@ signed build and the same arguments to check the cost of the probes.
   command handling. Its GPU counter measures fence waits. The interpolating
   presenter runs separately. Its replay metrics are per presentation.
   The upstream cut counter also includes low-confidence matches.
+- When available, `geometry` splits preparation into VU input matching,
+  primitive pairing and validation, shared-vertex welding, and publication
+  including submission. These are mean wall times per picture boundary,
+  already included in pairing time. Compare their sum to the two-field
+  budget, not the per-field average. Older logs omit this breakdown.
 - The upstream starvation count models a queue. The Mac trace counts
   20 ms buffers returned by AudioQueue, full-queue drops, and fields for
   which the mixer stretches sound. A zero outstanding buffer count means
@@ -77,4 +82,16 @@ signed build and the same arguments to check the cost of the probes.
   Compare identical live routes before declaring audio acceptance.
 
 Use `python3 -B recomp/macos/test_profile.py` for the log reader tests.
+The storage test grows the recorded lists, cycles the four presenter slots
+and simulates consecutive missed publications while checking earlier vertices
+and midpoint samples. On macOS, run from the repository root after setting
+up the build dependencies (Apple Silicon uses the cached SIMD headers).
+
+```sh
+work="$(mktemp -d)" &&
+clang -O2 -DGS_HW -Irecomp/rt -Ibuild/macos/deps/sse2neon \
+    -ffunction-sections -Wl,-dead_strip recomp/tools/interp_storage_test.c \
+    -o "$work/interp_storage_test" && "$work/interp_storage_test"
+```
+
 Keep the signed app, diagnostics, disc and cards private.

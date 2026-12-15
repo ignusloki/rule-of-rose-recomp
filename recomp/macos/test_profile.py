@@ -65,6 +65,15 @@ class ProfileTests(unittest.TestCase):
         self.assertEqual(interp['between_on_rejected'], 0)
         self.assertEqual(interp['at_lead_cap'], 1)
 
+    def test_geometry_per_boundary(self):
+        rows = [f'field {i} {i*20000000} {i*5000000} {i//2} 0 0' for i in range(1, 6)]
+        self.assertNotIn('geometry', summarize(self.load(rows), 1, 5))
+        rows += ['geometry 2 0 1000000 2000000 3000000 4000000',
+                 'geometry 4 0 2000000 3000000 4000000 5000000',
+                 'geometry 5 0 0 0 0 0']
+        self.assertEqual(summarize(self.load(rows), 1, 5)['geometry'],
+                         dict(boundaries=2, vu_ms=1.5, pair_ms=2.5, weld_ms=3.5, publish_ms=4.5))
+
     def test_bad_trace(self):
         with self.assertRaises(ValueError):
             self.load([], lost=1)

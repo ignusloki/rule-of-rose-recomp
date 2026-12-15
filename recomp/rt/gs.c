@@ -2121,7 +2121,7 @@ static void tex_hw_forget(TexEnt *e) { if (e->hw_valid) { hw_tex_destroy(e->hwte
  * from the draw list alone). */
 typedef struct { u64 key; int n; HwState h; HwVertex v[6]; u8 path;      /* path: GIF path the primitive came by (PATH1 = VU1 = 3D) */
                  u8 conv; int run, vi[3]; s32 ofx, ofy; } RPrim;        /* run >= 0: a triangle of that recorded VU1 run (rt/vinterp.c), made of the vertices vi[] of the frame's stream; conv: 1 texel coordinates, 2 own colours; XYOFFSET */
-static RPrim *hwi_cur, *hwi_prev; static int hwi_ncur, hwi_nprev, hwi_ccur, hwi_cprev;
+static RPrim *hwi_cur, *hwi_prev; static int hwi_ncur, hwi_nprev, hwi_ccur;
 static int hw_interp_first, hw_interp_count = 1 << 30, hwi_frame, hwi_have_start; static u32 hwi_last_fbp = ~0u;
 void save_png(const char *path, const u32 *px, int w, int h);
 static void hwi_record(const struct HwState_ *h, const struct HwVertex_ *v, int n) {
@@ -2188,6 +2188,7 @@ static void hwi_kbuild(void) {
 static long hwi_rematch(int i, int e, int *partner) {
     u64 key = hwi_cur[i].key; long nm = 0;
     int ks = hwi_kslot(key), np = hwi_kt[ks].n > 0 ? hwi_kt[ks].n : 0; const int *idx = hwi_kidx + (np ? hwi_kt[ks].start : 0);
+    if (!np) return 0; /* no primitive of this state could have paired in order */
     int tn = 16; while (tn < np * 2) tn *= 2;
     int *tab = malloc(sizeof(int) * (size_t)tn), *next = malloc(sizeof(int) * (size_t)(np + 1)); u64 *hv = malloc(sizeof(u64) * (size_t)(np + 1));
     for (int k = 0; k < tn; k++) tab[k] = -1;
@@ -2255,10 +2256,12 @@ static long hwi_rematch(int i, int e, int *partner) {
  * buffers and the game thread waits (hwp_using) until the presenter has left
  * the one it is about to reuse; the game thread submits its copies (hw_flush)
  * before a package becomes visible; the presenter only reads shared images. */
-typedef struct { HwState h; int n; u8 paired; HwVertex cur[6], prev[6]; u8 fix_prev;
+typedef struct { RPrim *data; int cap; } DrawStorage;
+typedef struct { HwState h; int n; u8 paired; const HwVertex *cur, *prev; u8 fix_prev;
                  u8 conv; int run, vi[3], mid; s32 ofx, ofy; } PPrim;           /* mid >= 0: its row in the package's key-time vertices (run, vi, conv, ofx, ofy as in RPrim) */
 #define HWP_MAXKEYS 7
 typedef struct Pkg_ { u64 gpu_seq; PPrim *p; int n, cap, ok, nrt, src[HW_MAXRT], dst[HW_MAXRT], slot, fslot, pic_w, pic_game, sx, sy, sw, sh, pdx, pdy, pdw, pdh, pww, pwh; u64 t_ns, dur_ns, seq;
+                 DrawStorage draws; HwVertex *previous; int previous_cap;
                  u8 *cls; int cls_cap, f_ok, f_cut, f_ovl, f_mv, f_mvds, f_ob, f_ow, f_ods; float cam[5];             /* FSR 3.1: see hwf_classify */
                  /* key times (rt/vinterp.c): nkeys vertex sets between the previous and the new positions, at t = (k + 1) / (nkeys + 1), for
                   * nmid primitives; row r of key k is midv[(k * nmid + r) * 3 ..], usable when key_ok[k] is set and midok[k * nmid + r] */
@@ -2284,10 +2287,32 @@ static int hwd_from = -2, hwd_to = 1 << 30, hwd_save = 40;      /* ROR_INTERP_DE
 /* Previous positions that come from the VU1 inputs (rt/vinterp.c) instead of a partner in the previous draw list:
  * partner[i] = HWI_FIX - k names row k of hwi_fixv. */
 #define HWI_FIX (-0x20000000)
-static HwVertex (*hwi_fixv)[3]; static int hwi_nfix, hwi_cfix;
+static HwVertex *hwi_fixv; static int hwi_nfix, hwi_cfix; /* rows of 3, capacity in vertices */
+static void hwi_reserve_vertices(int n) {
+    if (hwi_cfix >= n) return;
+    hwi_cfix = n + 3 * 4096;
+    hwi_fixv = realloc(hwi_fixv, sizeof(HwVertex) * (size_t)hwi_cfix);
+}
+/* The next match only reads this draw list. A published list can stay in
+ * its package until the presenter and key workers release that slot. Never
+ * recycle it just because the next publication failed. Two private lists
+ * cover consecutive missed publications and the offline interpolation path. */
+static void hwi_advance(Pkg *published) {
+    static DrawStorage scratch[2];
+    DrawStorage *slot = published ? &published->draws : &scratch[hwi_prev == scratch[0].data];
+    DrawStorage next = *slot;
+    slot->data = hwi_cur; slot->cap = hwi_ccur;
+    hwi_prev = hwi_cur; hwi_nprev = hwi_ncur;
+    hwi_cur = next.data; hwi_ccur = next.cap; hwi_ncur = 0;
+    if (published) {
+        HwVertex *old = published->previous; int cap = published->previous_cap;
+        published->previous = hwi_fixv; published->previous_cap = hwi_cfix;
+        hwi_fixv = old; hwi_cfix = cap;
+    }
+}
 static const VResult *hwi_vr;                      /* what vi_boundary said about the frame being published */
 static inline const HwVertex *hwi_pv(int partner) {
-    return partner >= 0 ? hwi_prev[partner].v : partner <= HWI_FIX ? hwi_fixv[HWI_FIX - partner] : partner <= -2 ? hwi_syn[-2 - partner].v : 0;
+    return partner >= 0 ? hwi_prev[partner].v : partner <= HWI_FIX ? hwi_fixv + 3 * (HWI_FIX - partner) : partner <= -2 ? hwi_syn[-2 - partner].v : 0;
 }
 /* A vertex of a recorded stream as hwg_prim makes it from the GS vertex (col: the vertex the colour comes from). */
 static inline void hwi_vv(HwVertex *o, const VVtx *v, const VVtx *col, int conv, s32 ofx, s32 ofy) {
@@ -2389,20 +2414,26 @@ static Pkg *hwp_publish(const int *partner, int ok, int pic, int sx, int sy, int
     hwp_seq = k;
     if (P->cap < hwi_ncur) { P->cap = hwi_ncur + 1024; P->p = realloc(P->p, sizeof(PPrim) * (size_t)P->cap); }
     P->n = hwi_ncur; int nmid = 0;
+    /* VU triangles are already in the previous-position buffer. Reserve
+     * the tail for ordinary and synthetic pairs (up to six vertices each)
+     * before taking any pointers. No reference into an older package escapes. */
+    int take_pairs = ok || (hw_fsr3 && !hwf_cut);
+    int used = 3 * hwi_nfix;
+    if (take_pairs) hwi_reserve_vertices(used + 6 * (hwi_ncur - hwi_nfix));
     for (int i = 0; i < hwi_ncur; i++) {
         PPrim *q = &P->p[i]; const RPrim *c = &hwi_cur[i];
         q->h = c->h; q->n = c->n; q->paired = 0; q->fix_prev = c->h.fix; q->mid = -1; q->run = c->run;
         q->h.rt = hwp_w_rt(c->h.rt); q->h.ds = hwp_w_ds(c->h.ds);
         if (q->h.tex_kind == 2) q->h.tex = hwp_w_rt(c->h.tex);
-        memcpy(q->cur, c->v, sizeof(HwVertex) * (size_t)c->n);
-        if ((ok || (hw_fsr3 && !hwf_cut)) && partner[i] != -1) {     /* (not ok: the pairs are only used for FSR 3.1 motion vectors) */
-            const RPrim *pv = partner[i] >= 0 ? &hwi_prev[partner[i]] : partner[i] <= HWI_FIX ? c : &hwi_syn[-2 - partner[i]];
+        q->cur = c->v; q->prev = NULL;
+        if (take_pairs && partner[i] != -1) {
             q->paired = 1;
             if (partner[i] <= HWI_FIX) {           /* previous positions from the VU1 inputs */
-                memcpy(q->prev, hwi_fixv[HWI_FIX - partner[i]], sizeof(HwVertex) * 3);
+                q->prev = hwi_pv(partner[i]);
                 q->vi[0] = c->vi[0]; q->vi[1] = c->vi[1]; q->vi[2] = c->vi[2]; q->ofx = c->ofx; q->ofy = c->ofy; q->conv = c->conv; q->mid = nmid++;
                 continue;
             }
+            const RPrim *pv = partner[i] >= 0 ? &hwi_prev[partner[i]] : &hwi_syn[-2 - partner[i]];
             if (c->h.flags & HWF_SPRITE) {         /* a sprite that changed size is another thing: let it jump, do not morph */
                 float w0 = c->v[5].x - c->v[0].x, h0 = c->v[5].y - c->v[0].y, w1 = pv->v[5].x - pv->v[0].x, h1 = pv->v[5].y - pv->v[0].y;
                 if (fabsf(w0 - w1) > 0.5f || fabsf(h0 - h1) > 0.5f) q->paired = 0;
@@ -2411,7 +2442,10 @@ static Pkg *hwp_publish(const int *partner, int ok, int pic, int sx, int sy, int
                 if (fabsf(c->v[0].s - pv->v[0].s) > 0.5f || fabsf(c->v[0].t - pv->v[0].t) > 0.5f ||
                     fabsf(c->v[0].dudx - pv->v[0].dudx) > 0.01f || fabsf(c->v[0].dvdy - pv->v[0].dvdy) > 0.01f) q->paired = 0;
             }
-            if (q->paired) { memcpy(q->prev, pv->v, sizeof(HwVertex) * (size_t)c->n); q->fix_prev = pv->h.fix; }
+            if (q->paired) {
+                memcpy(hwi_fixv + used, pv->v, sizeof(HwVertex) * (size_t)c->n);
+                q->prev = hwi_fixv + used; used += c->n; q->fix_prev = pv->h.fix;
+            }
         }
     }
     P->nrt = 0;
@@ -2906,17 +2940,21 @@ static void hwi_boundary(HRt *disp, u32 dbx, u32 dby, u32 ww, u32 hh) {
      * the runs they came from. Everything else (2D, runs without a partner or with another structure, frames the
      * recording does not cover) is paired by position in the draw list as before. */
     const VResult *VR = vi_boundary ? vi_boundary() : 0;
-    int *fixp = 0, *cmap = 0, *pmap = 0, *partner_full = partner, full_ncur = hwi_ncur, full_nprev = hwi_nprev; RPrim *full_cur = hwi_cur, *full_prev = hwi_prev;
+#ifdef ROR_MAC_PROFILE
+    u64 tm_vi = plat_time_ns();
+#endif
+    int *cmap = 0, *pmap = 0, *partner_full = partner, full_ncur = hwi_ncur, full_nprev = hwi_nprev; RPrim *full_cur = hwi_cur, *full_prev = hwi_prev;
     hwi_vr = VR; hwi_nfix = 0; int vfar = 0;
-    if (VR && VR->nrun) for (int i = 0; i < hwi_ncur; i++) g_vi_stat[VIS_PRIMS] += hwi_cur[i].run >= 0;
+    if (VR && VR->nrun && (!VR->usable || VR->cut))
+        for (int i = 0; i < hwi_ncur; i++) g_vi_stat[VIS_PRIMS] += hwi_cur[i].run >= 0;
     if (VR && VR->usable && !VR->cut) {
         static int selfcheck = -1; long sc_bad = 0, n_jump = 0, n_new = 0, n_seen = 0, n_far = 0, n_clip = 0; static long dbg[3];
         if (selfcheck < 0) selfcheck = getenv("ROR_INTERP_SELFCHECK") != 0;
-        fixp = malloc(sizeof(int) * (size_t)(hwi_ncur + 1));
-        if (hwi_cfix < hwi_ncur) { hwi_cfix = hwi_ncur + 4096; hwi_fixv = realloc(hwi_fixv, sizeof(HwVertex) * 3 * (size_t)hwi_cfix); }
+        hwi_reserve_vertices(3 * hwi_ncur);
         u8 *claimed = calloc((size_t)VR->pnrun + 1, 1);
         for (int i = 0; i < hwi_ncur; i++) {
-            const RPrim *c = &hwi_cur[i]; fixp[i] = -1;
+            const RPrim *c = &hwi_cur[i]; partner[i] = -1;
+            g_vi_stat[VIS_PRIMS] += c->run >= 0;
             if (c->run < 0 || c->run >= VR->nrun) continue;
             int d = VR->delta[c->run], v0 = VR->v0[c->run];
             if (selfcheck && c->vi[0] >= 0 && c->vi[1] >= 0 && c->vi[2] >= 0 && c->vi[2] < VR->nvtx) {      /* the recorded stream must give the primitive back */
@@ -2928,9 +2966,9 @@ static void hwi_boundary(HRt *disp, u32 dbx, u32 dby, u32 ww, u32 hh) {
             /* Triangle fans are what the program's clipper sends: the polygon left of a triangle cut by the view volume.
              * Its corners are made per frame; corner i of one frame is not corner i of the next. Left to the pairing. */
             if ((VR->cur[c->vi[2]].kind & 7) == 5) { n_clip++; continue; }
-            HwVertex *pv = hwi_fixv[hwi_nfix]; const VVtx *S = VR->prev + d; int jump = 0;
+            HwVertex *pv = hwi_fixv + 3 * hwi_nfix; const VVtx *S = VR->prev; int jump = 0;
             for (int q = 0; q < 3; q++) {
-                hwi_vv(&pv[q], &S[c->vi[q]], (c->conv & 2) ? &S[c->vi[q]] : &S[c->vi[2]], c->conv, 0, 0);
+                hwi_vv(&pv[q], &S[c->vi[q] + d], (c->conv & 2) ? &S[c->vi[q] + d] : &S[c->vi[2] + d], c->conv, 0, 0);
                 /* a vertex that is in the picture in both frames and half a picture apart did not travel there */
                 const HwVertex *a = &pv[q], *b = &c->v[q];
                 if (a->x >= 0 && a->x <= 640 && a->y >= 0 && a->y <= 512 && b->x >= 0 && b->x <= 640 && b->y >= 0 && b->y <= 512) {
@@ -2946,29 +2984,30 @@ static void hwi_boundary(HRt *disp, u32 dbx, u32 dby, u32 ww, u32 hh) {
                 float ap = (pv[1].x - pv[0].x) * (pv[2].y - pv[0].y) - (pv[2].x - pv[0].x) * (pv[1].y - pv[0].y), mc = fabsf(ac), mp = fabsf(ap);
                 if (((mc > 128.0f || mp > 128.0f) && (mc > 4.0f * mp || mp > 4.0f * mc)) || (mc > 32.0f && mp > 32.0f && (ac > 0) != (ap > 0))) { n_new++; dbg[(mc > 32.0f && mp > 32.0f && (ac > 0) != (ap > 0)) ? 2 : 1]++; continue; }
             }
-            if (!(S[c->vi[2]].kind & 8)) {
+            if (!(S[c->vi[2] + d].kind & 8)) {
                 /* The run sent these vertices in the previous frame too but did not draw this triangle there (culled). Their
                  * positions are only good as a starting place if they were in front of the camera and the triangle faced the
                  * same way; otherwise it is left to the pairing below, which moves it with its neighbours or lets it appear. */
                 float ac = (c->v[1].x - c->v[0].x) * (c->v[2].y - c->v[0].y) - (c->v[2].x - c->v[0].x) * (c->v[1].y - c->v[0].y);
                 float ap = (pv[1].x - pv[0].x) * (pv[2].y - pv[0].y) - (pv[2].x - pv[0].x) * (pv[1].y - pv[0].y);
-                if (!(S[c->vi[0]].q > 0.0f && S[c->vi[1]].q > 0.0f && S[c->vi[2]].q > 0.0f) || (ac > 0) != (ap > 0)) { n_new++; continue; }
+                if (!(S[c->vi[0] + d].q > 0.0f && S[c->vi[1] + d].q > 0.0f && S[c->vi[2] + d].q > 0.0f) || (ac > 0) != (ap > 0)) { n_new++; continue; }
             }
-            fixp[i] = hwi_nfix++; claimed[VR->prun[c->run]] = 1;
+            partner[i] = HWI_FIX - hwi_nfix++; claimed[VR->prun[c->run]] = 1;
         }
         /* A cut the camera test did not see (it knows one kind of camera block): when a third of the vertices in the
          * picture are further from their previous place than the pairing would ever accept, the picture did not move,
          * it changed. Real frames only then. */
-        if (n_far * 10 > n_seen * 3 && n_seen > 300) { vfar = 1; hwi_nfix = 0; for (int i = 0; i < hwi_ncur; i++) fixp[i] = -1; g_vi_stat[VIS_CUT]++; g_vi_stat[VIS_USED]--; }
+        if (n_far * 10 > n_seen * 3 && n_seen > 300) { vfar = 1; hwi_nfix = 0; g_vi_stat[VIS_CUT]++; g_vi_stat[VIS_USED]--; }
         g_vi_stat[VIS_PRIMS_OK] += (u64)hwi_nfix; g_vi_stat[VIS_RUNS_JUMP] += (u64)n_jump; g_vi_stat[VIS_PRIMS_NEW] += (u64)n_new; g_vi_stat[VIS_PRIMS_CLIP] += (u64)n_clip;
         { static u64 fr; if (getenv("ROR_INTERP_DEBUG") && ++fr % 250 == 0) rt_log("[interp] refused so far: behind camera %ld, area %ld, facing %ld\n", dbg[0], dbg[1], dbg[2]); }
         if (selfcheck) { static u64 n, bad; n++; bad += (u64)sc_bad; if (sc_bad || n % 500 == 0) rt_log("[interp] self-check at vblank %llu: %ld primitives of this frame differ from their recorded vertices (%llu in %llu frames so far)\n", (unsigned long long)g_gs_frames, sc_bad, (unsigned long long)bad, (unsigned long long)n); }
         if (hwi_nfix) {
             static RPrim *tc, *tp; static int tcc, tpc; int nc = 0, np = 0;
-            if (tcc < hwi_ncur + 1) { tcc = hwi_ncur + 4096; tc = realloc(tc, sizeof(RPrim) * (size_t)tcc); }
+            int remaining = hwi_ncur - hwi_nfix;
+            if (tcc < remaining + 1) { tcc = remaining + 4096; tc = realloc(tc, sizeof(RPrim) * (size_t)tcc); }
             if (tpc < hwi_nprev + 1) { tpc = hwi_nprev + 4096; tp = realloc(tp, sizeof(RPrim) * (size_t)tpc); }
-            cmap = malloc(sizeof(int) * (size_t)(hwi_ncur + 1)); pmap = malloc(sizeof(int) * (size_t)(hwi_nprev + 1));
-            for (int i = 0; i < hwi_ncur; i++) if (fixp[i] < 0) { cmap[nc] = i; tc[nc++] = hwi_cur[i]; }
+            cmap = malloc(sizeof(int) * (size_t)(remaining + 1)); pmap = malloc(sizeof(int) * (size_t)(hwi_nprev + 1));
+            for (int i = 0; i < hwi_ncur; i++) if (partner[i] == -1) { cmap[nc] = i; tc[nc++] = hwi_cur[i]; }
             for (int q = 0; q < hwi_nprev; q++) if (!(hwi_prev[q].run >= 0 && hwi_prev[q].run < VR->pnrun && claimed[hwi_prev[q].run])) { pmap[np] = q; tp[np++] = hwi_prev[q]; }
             hwi_cur = tc; hwi_ncur = nc; hwi_prev = tp; hwi_nprev = np;
             partner = malloc(sizeof(int) * (size_t)(nc + 1));
@@ -3000,11 +3039,9 @@ static void hwi_boundary(HRt *disp, u32 dbx, u32 dby, u32 ww, u32 hh) {
             nv += hwi_cur[k].n;
             if (partner[k] < 0) continue;
             nm += hwi_cur[k].n;
-            if (!snap && hwi_strict) snap = hwi_check(&hwi_cur[k], &hwi_prev[partner[k]]) != 0;      /* a wrong pair: the order changed */
-            for (int q = 0; q < hwi_cur[k].n && !snap; q++) {
-                float dx = hwi_cur[k].v[q].x - hwi_prev[partner[k]].v[q].x, dy = hwi_cur[k].v[q].y - hwi_prev[partner[k]].v[q].y;
-                if (dx * dx + dy * dy > hwi_snap_px * hwi_snap_px) snap = 1;
-            }
+            /* The strict check already includes the distance test. */
+            if (!snap) snap = hwi_strict ? hwi_check(&hwi_cur[k], &hwi_prev[partner[k]]) != 0
+                                         : hwi_moved(&hwi_cur[k], &hwi_prev[partner[k]]);
         }
         tot += nv; batches++;
         (void)sb; (void)snapped;
@@ -3070,12 +3107,10 @@ static void hwi_boundary(HRt *disp, u32 dbx, u32 dby, u32 ww, u32 hh) {
     if (cmap) {                  /* back to the whole lists */
         int *tpart = partner, nc = hwi_ncur; partner = partner_full;
         hwi_cur = full_cur; hwi_ncur = full_ncur; hwi_prev = full_prev; hwi_nprev = full_nprev;
-        for (int i = 0; i < hwi_ncur; i++) partner[i] = fixp[i] >= 0 ? HWI_FIX - fixp[i] : -1;
         for (int k = 0; k < nc; k++) if (tpart[k] >= 0) partner[cmap[k]] = pmap[tpart[k]];
         free(tpart); free(cmap); free(pmap);
         tot += 3L * hwi_nfix; matched += 3L * hwi_nfix;
     }
-    free(fixp);
     if (want && getenv("ROR_HW_INTERP_DEBUG")) {
         int cnt[32] = { 0 }, first[32], last[32];
         for (int i = 0; i < hwi_ncur; i++) { int r = hwi_cur[i].h.rt & 31; if (!cnt[r]++) first[r] = i; last[r] = i; }
@@ -3108,23 +3143,17 @@ static void hwi_boundary(HRt *disp, u32 dbx, u32 dby, u32 ww, u32 hh) {
     /* Validation: a pair that fails hwi_check is dissolved; what becomes of the
      * primitive is decided below. */
     {   long n_pairs = 0, n_bad = 0, why[4] = { 0, 0, 0, 0 }, n_weld = 0, n_vote = 0; float worst = 0;
-        for (int i = 0; i < hwi_ncur;) {
-            int e = i; while (e < hwi_ncur && hwi_cur[e].key == hwi_cur[i].key) e++;
-            long nv = 0, good = 0;
-            for (int k = i; k < e; k++) {
-                nv += hwi_cur[k].n;
-                if (partner[k] < 0) continue;
-                int bad = hwi_check(&hwi_cur[k], &hwi_prev[partner[k]]);
-                n_pairs++;
-                if (!bad) { good += hwi_cur[k].n; continue; }
-                n_bad++; for (int b = 0; b < 4; b++) why[b] += (bad >> b) & 1;
-                if (hwi_stats) for (int q = 0; q < hwi_cur[k].n; q++) {
-                    float dx = hwi_cur[k].v[q].x - hwi_prev[partner[k]].v[q].x, dy = hwi_cur[k].v[q].y - hwi_prev[partner[k]].v[q].y, d = sqrtf(dx * dx + dy * dy);
-                    if (d > worst) worst = d;
-                }
-                if (hwi_strict) { matched -= hwi_cur[k].n; partner[k] = -1; }
+        for (int k = 0; k < hwi_ncur; k++) {
+            if (partner[k] < 0) continue;
+            int bad = hwi_check(&hwi_cur[k], &hwi_prev[partner[k]]);
+            n_pairs++;
+            if (!bad) continue;
+            n_bad++; for (int b = 0; b < 4; b++) why[b] += (bad >> b) & 1;
+            if (hwi_stats) for (int q = 0; q < hwi_cur[k].n; q++) {
+                float dx = hwi_cur[k].v[q].x - hwi_prev[partner[k]].v[q].x, dy = hwi_cur[k].v[q].y - hwi_prev[partner[k]].v[q].y, d = sqrtf(dx * dx + dy * dy);
+                if (d > worst) worst = d;
             }
-            i = e;
+            if (hwi_strict) { matched -= hwi_cur[k].n; partner[k] = -1; }
         }
         /* Welding. A primitive without a partner used to be drawn where the new
          * frame has it for the whole interval; while the camera moves, its
@@ -3138,16 +3167,30 @@ static void hwi_boundary(HRt *disp, u32 dbx, u32 dby, u32 ww, u32 hh) {
         if (hwi_strict && hwi_nprev) {
             /* (a table of slots pointing at entries made in order of appearance: only the slots are cleared per frame) */
             typedef struct { u32 kx, ky, kz; int rt; float px, py, pz; float cx[3], cy[3], cz[3]; u16 cn[3]; } WV;
-            static WV *went; static int *wslot, wtn, wcap; int tn = 1024, nent = 0; while (tn < hwi_ncur * 12) tn *= 2;
-            if (tn != wtn) { wtn = tn; wslot = realloc(wslot, sizeof(int) * (size_t)tn); }
-            if (wcap < hwi_ncur * 6 + 16) { wcap = hwi_ncur * 6 + 4096; went = realloc(went, sizeof(WV) * (size_t)wcap); }
+            /* Only non-VU pairs can be outvoted or need a position inferred.
+             * When they are the minority, index their vertices first and
+             * collect VU votes only for those exact target/XYZ keys. */
+            int sparse = hwi_nfix > hwi_ncur / 2;
+            int count = sparse ? hwi_ncur - hwi_nfix : hwi_ncur;
+            static WV *went; static int *wslot, wtn, wcap; int tn = 1024, nent = 0; while (tn < count * 12) tn *= 2;
+            if (tn > wtn) { wtn = tn; wslot = realloc(wslot, sizeof(int) * (size_t)tn); }
+            if (wcap < count * 6 + 16) { wcap = count * 6 + 4096; went = realloc(went, sizeof(WV) * (size_t)wcap); }
             memset(wslot, 0xFF, sizeof(int) * (size_t)tn);
             WV *tab = went;
             /* WFIND: e = the entry of vertex q of c, or -1 with sl = the free slot where it would go */
             #define WFIND(e, sl, c, q) do { u32 kx_, ky_, kz_; memcpy(&kx_, &(c)->v[q].x, 4); memcpy(&ky_, &(c)->v[q].y, 4); memcpy(&kz_, &(c)->v[q].z, 4); \
-                sl = (int)(((kx_ * 2654435761u) ^ (ky_ * 2246822519u) ^ (kz_ * 3266489917u) ^ ((u32)(c)->h.rt * 668265263u)) >> 7) & (tn - 1); \
+                u32 hash_ = (kx_ * 2654435761u) ^ (ky_ * 2246822519u) ^ (kz_ * 3266489917u) ^ ((u32)(c)->h.rt * 668265263u); \
+                sl = (int)((hash_ ^ (hash_ >> 16)) & (tn - 1)); \
                 while ((e = wslot[sl]) >= 0 && !(tab[e].rt == (c)->h.rt && tab[e].kx == kx_ && tab[e].ky == ky_ && tab[e].kz == kz_)) sl = (sl + 1) & (tn - 1); } while (0)
             #define WADD(e, sl, c, q) do { e = nent++; wslot[sl] = e; memcpy(&tab[e].kx, &(c)->v[q].x, 4); memcpy(&tab[e].ky, &(c)->v[q].y, 4); memcpy(&tab[e].kz, &(c)->v[q].z, 4); tab[e].rt = (c)->h.rt; } while (0)
+            if (sparse) for (int i = 0; i < hwi_ncur; i++) {
+                if (partner[i] <= HWI_FIX || (hwi_cur[i].h.flags & HWF_SPRITE)) continue;
+                const RPrim *c = &hwi_cur[i];
+                for (int q = 0; q < c->n; q++) {
+                    int en, sl; WFIND(en, sl, c, q);
+                    if (en < 0) { WADD(en, sl, c, q); tab[en].cn[0] = tab[en].cn[1] = tab[en].cn[2] = 0; }
+                }
+            }
             /* One previous place per vertex. The pairs vote: primitives that share a
              * vertex (neighbours in a mesh, and the layers of a surface drawn in
              * several passes) must agree where it was; layers that disagree get
@@ -3160,6 +3203,7 @@ static void hwi_boundary(HRt *disp, u32 dbx, u32 dby, u32 ww, u32 hh) {
                 const RPrim *c = &hwi_cur[i]; const HwVertex *pv = hwi_pv(partner[i]);
                 for (int q = 0; q < c->n; q++) {
                     int en, sl; WFIND(en, sl, c, q);
+                    if (sparse && en < 0) continue;
                     if (en < 0) { WADD(en, sl, c, q); tab[en].cn[0] = tab[en].cn[1] = tab[en].cn[2] = 0; }
                     WV *w = &tab[en];
                     int k = 0;
@@ -3170,7 +3214,9 @@ static void hwi_boundary(HRt *disp, u32 dbx, u32 dby, u32 ww, u32 hh) {
                 }
             }
             for (int k = 0; k < nent; k++) {
-                WV *w = &tab[k]; float cx, cy; memcpy(&cx, &w->kx, 4); memcpy(&cy, &w->ky, 4);
+                WV *w = &tab[k];
+                if (!w->cn[0]) continue;  /* indexed, but no previous position yet */
+                float cx, cy; memcpy(&cx, &w->kx, 4); memcpy(&cy, &w->ky, 4);
                 int best = 0; float bd = 0;
                 for (int m = 0; m < 3 && w->cn[m]; m++) {
                     float d = (w->cx[m] - cx) * (w->cx[m] - cx) + (w->cy[m] - cy) * (w->cy[m] - cy);
@@ -3196,7 +3242,7 @@ static void hwi_boundary(HRt *disp, u32 dbx, u32 dby, u32 ww, u32 hh) {
                     const RPrim *c = &hwi_cur[i]; float px[6], py[6], pz[6]; int have[6], nf = 0; float mx = 0, my = 0, mz = 0;
                     for (int q = 0; q < c->n; q++) {
                         int en, sl; WFIND(en, sl, c, q); (void)sl;
-                        have[q] = en >= 0;
+                        have[q] = en >= 0 && tab[en].cn[0];
                         if (have[q]) { px[q] = tab[en].px; py[q] = tab[en].py; pz[q] = tab[en].pz; mx += px[q] - c->v[q].x; my += py[q] - c->v[q].y; mz += pz[q] - c->v[q].z; nf++; }
                     }
                     if (!nf) continue;
@@ -3209,7 +3255,11 @@ static void hwi_boundary(HRt *disp, u32 dbx, u32 dby, u32 ww, u32 hh) {
                     if (hwi_check(c, sp)) continue;            /* (the same tests as for a pair: no flips, no bursting) */
                     for (int q = 0; q < c->n; q++) if (!have[q]) {
                         int en, sl; WFIND(en, sl, c, q);       /* (an earlier vertex of this primitive may have entered the same place) */
-                        if (en < 0) { WADD(en, sl, c, q); tab[en].px = sp->v[q].x; tab[en].py = sp->v[q].y; tab[en].pz = sp->v[q].z; }
+                        if (en < 0) { WADD(en, sl, c, q); tab[en].cn[0] = 0; }
+                        if (!tab[en].cn[0]) {
+                            tab[en].px = sp->v[q].x; tab[en].py = sp->v[q].y; tab[en].pz = sp->v[q].z;
+                            tab[en].cn[0] = 1;   /* visible to later primitives and rounds */
+                        }
                     }
                     partner[i] = -2 - hwi_nsyn++; matched += c->n; n_weld++; placed++;
                 }
@@ -3252,11 +3302,14 @@ static void hwi_boundary(HRt *disp, u32 dbx, u32 dby, u32 ww, u32 hh) {
         { static int trace = -1, ntr; if (trace < 0) trace = getenv("ROR_HW_PRESENT_TRACE") ? atoi(getenv("ROR_HW_PRESENT_TRACE")) : 0;
           if (trace && (int)g_gs_frames >= trace && ntr < 60) { ntr++; rt_log("[btrace] at %.2f ms: vblank %llu boundary, displayed fbp %x, list %d prims, picture target %d, ok %d, ideal %.2f\n", plat_time_ns() / 1e6, (unsigned long long)g_gs_frames, disp->fbp, hwi_ncur, pic, ok, hwp_ideal_ns / 1e6); } }
         Pkg *pk = hwp_publish(partner, ok, pic, (int)dbx, (int)dby, (int)ww, (int)hh);
+#ifdef ROR_MAC_PROFILE
+        mp_event("geometry", tm_vi - tm0, tm1 - tm_vi, tm2 - tm1, plat_time_ns() - tm2);
+#endif
         if (g_perf_on) { g_perf[3] += plat_time_ns() - tm0; g_perf[11] += hw_stat_wait_ns - perf_w0; }
         if (hw_fsr3 && !hw_fps_on) { if (pk) hwf_boundary(pk); else hwf_reset = 1; }
         hwp_stat_frames++; hwp_stat_ok += ok; hwp_stat_tot += tot; hwp_stat_matched += matched;
         free(partner);
-        { RPrim *t = hwi_prev; hwi_prev = hwi_cur; hwi_cur = t; int c = hwi_cprev; hwi_cprev = hwi_ccur; hwi_ccur = c; hwi_nprev = hwi_ncur; hwi_ncur = 0; }
+        hwi_advance(pk);
         hwi_have_start = hwi_have_start < 0 ? 0 : 1; hwi_uploads = 0; hwi_texgone = 0;
         return;
     }
@@ -3305,7 +3358,7 @@ static void hwi_boundary(HRt *disp, u32 dbx, u32 dby, u32 ww, u32 hh) {
         free(img);
     }
     free(partner);
-    { RPrim *t = hwi_prev; hwi_prev = hwi_cur; hwi_cur = t; int c = hwi_cprev; hwi_cprev = hwi_ccur; hwi_ccur = c; hwi_nprev = hwi_ncur; hwi_ncur = 0; }
+    hwi_advance(NULL);
     for (int r = 0; r < nrt; r++) hw_rt_save(r, 0, 0);       /* the targets as the next frame will find them */
     for (int d = 0; d < hw_nds; d++) hw_ds_save(hds[d].hw, 0);
     hwi_have_start = 1; hwi_uploads = 0; hwi_texgone = 0;

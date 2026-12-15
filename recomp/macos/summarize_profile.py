@@ -67,6 +67,12 @@ def summarize(events, start, end):
     result['video_cpu_ms'] = sum(r.a - fields[r.field].a for r in rows('work')) / n / 1e6
     result['cpu_outside_video_ms'] = result['game_thread_cpu_ms'] - result['video_cpu_ms']
     result['outside_video_wall_ms'] = seconds * 1000 / n - result['video_wall_ms'] - result['sleep_ms']
+    geometry = rows('geometry')
+    if geometry:
+        result['geometry'] = dict(boundaries=len(geometry), **{
+            name: mean(getattr(r, column) for r in geometry) / 1e6
+            for name, column in zip(('vu_ms', 'pair_ms', 'weld_ms', 'publish_ms'), 'abcd')
+        })
 
     # Associate via drawable ordinal, not callback order. Include callbacks received
     # after the interval for surfaces obtained inside it.
