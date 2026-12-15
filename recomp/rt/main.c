@@ -1,5 +1,5 @@
 /* main.c — entry point of the recompiled game. */
-#include <xmmintrin.h>
+#include "host_simd.h"
 #include "rt.h"
 #include "iop.h"
 #include "plat.h"
@@ -109,8 +109,11 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--frames") && i + 1 < argc) frames = atoi(argv[++i]);
         else { usage(argv[0]); return 2; }
     }
-    _mm_setcsr(_mm_getcsr() | 0x8040);       /* FTZ | DAZ: no denormals on the EE */
+    host_fp_flush();       /* FTZ | DAZ: no denormals on the EE */
     if (plat_getenv("ROR_PAD_SELFTEST")) { int ps_selftest(void); return ps_selftest() ? 1 : 0; }   /* rt/pad_ps.c: report parsers */
+#if defined(__APPLE__)
+    mac_game_paths(&iso, window, ror_game.serial);
+#endif
     install_signal_handlers();
     trace_init();
     mem_init();

@@ -1,10 +1,17 @@
-/* plat_posix.c — plat.h for Linux. */
+/* POSIX host services. macOS memory and coroutine support lives in macos/. */
 #ifndef _WIN32
 #define _GNU_SOURCE
 #define _FILE_OFFSET_BITS 64
 #include <fcntl.h>
 #include <signal.h>
+#ifdef __APPLE__
+#include <dirent.h>
+#include <errno.h>
+#include <mach-o/dyld.h>
+#include <limits.h>
+#else
 #include <ucontext.h>
+#endif
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <sys/time.h>
@@ -13,6 +20,7 @@
 #include "rt.h"
 #include "plat.h"
 
+#ifndef __APPLE__
 /* <dirent.h> needs kernel headers this toolchain does not have; the three
  * calls used are declared here with glibc's x86-64 layout. */
 typedef struct __dirstream DIR;
@@ -22,6 +30,7 @@ struct dirent *readdir(DIR *dirp);
 int closedir(DIR *dirp);
 
 void *__dso_handle = 0;          /* normally from crtbegin.o, which the link line omits; needed by atexit */
+#endif
 
 /* ---- process ------------------------------------------------------------ */
 void plat_init(int *argc, char ***argv) {
@@ -29,9 +38,21 @@ void plat_init(int *argc, char ***argv) {
     setvbuf(stderr, 0, _IOLBF, 0);
 }
 void plat_exe_dir(char *out, size_t n) {
+#ifdef __APPLE__
+    char tmp[PATH_MAX], path[PATH_MAX];
+    uint32_t len = sizeof tmp;
+    if (_NSGetExecutablePath(tmp, &len) || !realpath(tmp, path)) {
+        perror("resolve executable"); exit(1);
+    }
+    char *slash = strrchr(path, '/');
+    if (slash == path) path[1] = 0;
+    else if (slash) *slash = 0;
+    if (strlcpy(out, path, n) >= n) { fprintf(stderr, "Executable directory too long\n"); exit(1); }
+#else
     ssize_t el = readlink("/proc/self/exe", out, n - 1);
     if (el > 0) { out[el] = 0; char *sl = strrchr(out, '/'); if (sl && sl != out) *sl = 0; }
     else snprintf(out, n, ".");
+#endif
 }
 const char *plat_getenv(const char *name) { return getenv(name); }
 void plat_setenv(const char *name, const char *value) { setenv(name, value, 1); }
@@ -51,6 +72,12 @@ static void on_int(int sig) {
     _exit(72);
 }
 
+#ifdef __APPLE__
+void prof_reset(void) {}
+static void prof_init(void) {
+    if (getenv("ROR_PROF")) fprintf(stderr, "ROR_PROF sampling is Linux-only\n");
+}
+#else
 /* ROR_PROF=file: sampling profiler (1 kHz of CPU time); raw program counters
  * are written at exit and resolved by recomp/tools/prof.py. */
 static u64 *prof_buf; static size_t prof_n; static const char *prof_path;
@@ -76,6 +103,7 @@ static void prof_init(void) {
     setitimer(ITIMER_PROF, &it, 0);
     atexit(prof_write);
 }
+#endif
 void plat_install_handlers(void (*on_fault)(const char *, void *, int), void (*on_interrupt)(const char *)) {
     fault_cb = on_fault; int_cb = on_interrupt;
     signal(SIGINT, on_int); signal(SIGTERM, on_int);
@@ -88,6 +116,7 @@ void plat_install_handlers(void (*on_fault)(const char *, void *, int), void (*o
     sigaction(SIGSEGV, &sa, 0); sigaction(SIGBUS, &sa, 0); sigaction(SIGFPE, &sa, 0);
 }
 
+#ifndef __APPLE__
 /* ---- guest address space ------------------------------------------------ */
 void plat_guest_map(void *base, u64 total, const PlatMap *maps, int n) {
     void *got = mmap(base, total, PROT_NONE,
@@ -141,6 +170,7 @@ void plat_co_free(PlatCo *co) {
     if (co->stack) munmap(co->stack, co->size);
     free(co);
 }
+#endif
 
 /* ---- time --------------------------------------------------------------- */
 u64 plat_time_ns(void) {
@@ -153,8 +183,18 @@ u64 plat_cpu_ns(void) {
 }
 void plat_thread_role(int role) { (void)role; }
 void plat_sleep_until(u64 t_ns) {
+#ifdef __APPLE__
+    for (;;) {
+        u64 now = plat_time_ns();
+        if (now >= t_ns) return;
+        u64 left = t_ns - now;
+        struct timespec delay = { (time_t)(left / 1000000000ull), (long)(left % 1000000000ull) };
+        if (!nanosleep(&delay, NULL) || errno != EINTR) return;
+    }
+#else
     struct timespec t = { (time_t)(t_ns / 1000000000ull), (long)(t_ns % 1000000000ull) };
     clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &t, 0);
+#endif
 }
 void plat_gmtime(s64 t, struct tm *out) { time_t tt = (time_t)t; gmtime_r(&tt, out); }
 
@@ -172,7 +212,11 @@ int plat_mkdir(const char *path) { return mkdir(path, 0755); }
 int plat_rmdir(const char *path) { return rmdir(path); }
 int plat_unlink(const char *path) { return unlink(path); }
 int plat_rename_noreplace(const char *from, const char *to) {
+#ifdef __APPLE__
+    return renameatx_np(AT_FDCWD, from, AT_FDCWD, to, RENAME_EXCL);
+#else
     return renameat2(AT_FDCWD, from, AT_FDCWD, to, RENAME_NOREPLACE);
+#endif
 }
 PlatDir *plat_opendir(const char *path) { return (PlatDir *)opendir(path); }
 const char *plat_readdir(PlatDir *d) { struct dirent *de = readdir((DIR *)d); return de ? de->d_name : 0; }

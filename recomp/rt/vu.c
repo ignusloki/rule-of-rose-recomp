@@ -24,7 +24,7 @@
 #include "vinterp.h"
 #include <stddef.h>
 #include <time.h>
-#include <emmintrin.h>
+#include "host_simd.h"
 
 static int vi_delay = 1;
 static int vu_clip_chain = 1;         /* CLIP shifts into the newest clip flags, in-flight results included (see U_CLIP); ROR_VUCLIP=0: into the visible ones, as until 2026-11-24 */
@@ -40,9 +40,9 @@ static void vu_predecode_init(void);
  * VIF1 itself per frame (TSC; GS work done from XGKICK / DIRECT excluded). */
 int g_vu_stat; u64 g_vu_stat_ticks[5];        /* [0] vu_exec(1), [1] path-1 kicks inside it, [2] vif_write(1), [3] vu_exec + path-2 GIF inside it, [4] VU1 starts */
 static __attribute__((noinline)) void vu_kick_timed(const u8 *mem, u32 addr, u32 mask) {
-    u64 t0 = __builtin_ia32_rdtsc();
+    u64 t0 = host_ticks();
     gif_write_path1(mem, addr, mask);
-    g_vu_stat_ticks[1] += __builtin_ia32_rdtsc() - t0;
+    g_vu_stat_ticks[1] += host_ticks() - t0;
 }
 /* XGKICK. A VU that is not g_vu1 is a private instance of rt/vinterp.c's worker passes (struct VUW below): its
  * packets go to that module, not to the GS. (In the generated code v is &g_vu1, a constant: the test folds away.) */
@@ -51,7 +51,7 @@ static void vu_w_kick(VU *v, const u8 *mem, u32 addr, u32 mask);
 void vu_stat_report(void) {            /* called by vif_write(1), outside its timed section */
     static u64 next, t_last, c_last; static double ns_per_tick;
     u64 plat_time_ns(void);         /* plat.h (the tools that include this file supply their own) */
-    u64 now = plat_time_ns(), tsc = __builtin_ia32_rdtsc();
+    u64 now = plat_time_ns(), tsc = host_ticks();
     if (g_vu_stat == 2) return;       /* ROR_PERFLOG: video.c reads and clears the counters */
     if (!next) { next = g_gs_frames + 500; t_last = now; c_last = tsc; memset(g_vu_stat_ticks, 0, sizeof g_vu_stat_ticks); return; }
     if (g_gs_frames < next) return;
@@ -866,9 +866,9 @@ static void vu_exec1(int n, u32 addr);
 void vu_exec(int n, u32 addr) {
     if (LIKELY(!g_vu_stat) || !n) { vu_exec1(n, addr); return; }
     g_vu_stat_ticks[4]++;
-    u64 t0 = __builtin_ia32_rdtsc();
+    u64 t0 = host_ticks();
     vu_exec1(n, addr);
-    g_vu_stat_ticks[0] += __builtin_ia32_rdtsc() - t0;
+    g_vu_stat_ticks[0] += host_ticks() - t0;
 }
 static void vu_exec1(int n, u32 addr) {
     VU *v = n ? &g_vu1 : &g_vu0;
@@ -881,7 +881,7 @@ static void vu_exec1(int n, u32 addr) {
     const int lat = (int)FLAG_LATENCY;
     u8 *const mem = v->mem; const u32 dmask = v->mem_mask;
     u64 guard = 0;
-    if (UNLIKELY((_mm_getcsr() & 0x8040) != 0x8040)) rt_fatal(0, "VU: MXCSR must have FTZ and DAZ set");
+    if (UNLIKELY((host_fp_get() & HOST_FLUSH) != HOST_FLUSH)) rt_fatal(0, "VU: floating-point flush mode required");
     flags_clear(p); p->pend = 0; p->vi_wr_reg = 0;
     vu_tracing = vu_force_trace;
     if (n && g_gs_frames >= vu_dump_frame && !vu_dump_k) vu_dump_frame = g_gs_frames;   /* first frame with VU1 activity */

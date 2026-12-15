@@ -1,7 +1,8 @@
 /* plat.h — the operating-system interface of the runtime.
  *
  * Everything the runtime needs from the host OS goes through this header.
- * Implementations: plat_posix.c (Linux) and plat_win32.c (Windows); the
+ * Implementations: plat_posix.c (Linux and macOS), plat_win32.c (Windows)
+ * and macos/ (Darwin memory, stacks and devices). On PC the
  * window in video_x11.c / video_win32.c; the sound device in audio_pulse.c /
  * audio_waveout.c; the gamepad in pad_evdev.c /
  * pad_win32.c (pad_xinput.c, pad_hid.c). Each of those files compiles to nothing on the other
@@ -19,6 +20,9 @@
 /* First call in main(): on Windows replaces argv with UTF-8 strings taken
  * from the wide command line. */
 void plat_init(int *argc, char ***argv);
+#ifdef __APPLE__
+void mac_game_paths(const char **image, int window, const char *serial);
+#endif
 /* Directory of the running executable, '/' separated, no trailing slash. */
 void plat_exe_dir(char *out, size_t n);
 const char *plat_getenv(const char *name);          /* UTF-8; valid until the process ends */

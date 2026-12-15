@@ -5,7 +5,11 @@
 *.chd
 *.CHD
 SLES_*
+SLUS_*
 saves/
+*.app/
+*.wav
+.DS_Store
 launcher/assets/title.png
 recomp/rt/vu1_fast.inc
 recomp/tools/vu1_micro_*.bin

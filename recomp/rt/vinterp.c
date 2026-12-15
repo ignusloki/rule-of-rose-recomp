@@ -40,7 +40,7 @@
 #include <math.h>
 #include <pthread.h>
 #include <stdatomic.h>
-#include <xmmintrin.h>
+#include "host_simd.h"
 #define VI_IMPL
 #include "vinterp.h"
 #include "plat.h"
@@ -649,7 +649,7 @@ static void run_pass(VWorker *w, VJob *J, int k) {
 }
 static void *worker_main(void *arg) {
     VWorker *w = arg;
-    _mm_setcsr(_mm_getcsr() | 0x8040);
+    host_fp_flush();
     plat_thread_role(2 + (int)(w - vw));
     for (;;) {
         pthread_mutex_lock(&vq_mx);

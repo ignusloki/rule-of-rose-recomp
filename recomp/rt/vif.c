@@ -2,6 +2,7 @@
  * memory, uploads VU micro programs, starts them, and passes GIF data
  * straight through (VIF1 DIRECT). */
 #include "gs.h"
+#include "host_simd.h"
 #include "vu.h"
 #include "vinterp.h"
 
@@ -209,17 +210,17 @@ static void command(int n, Vif *v, const u8 *w) {
 extern int g_vu_stat; extern u64 g_vu_stat_ticks[5]; void vu_stat_report(void);
 static void vif_write1(int n, const u8 *data, u32 bytes);
 static __attribute__((noinline)) void gif_write_timed(const u8 *data, u32 bytes) {
-    u64 t0 = __builtin_ia32_rdtsc();
+    u64 t0 = host_ticks();
     gif_write(GIF_PATH2, data, bytes);
-    g_vu_stat_ticks[3] += __builtin_ia32_rdtsc() - t0;
+    g_vu_stat_ticks[3] += host_ticks() - t0;
 }
 #define GIF2(data, bytes) do { if (UNLIKELY(g_vu_stat)) gif_write_timed(data, bytes); else gif_write(GIF_PATH2, data, bytes); } while (0)
 void vif_write(int n, const u8 *data, u32 bytes) {
     if (LIKELY(!g_vu_stat) || !n) { vif_write1(n, data, bytes); return; }
     vu_stat_report();
-    u64 t0 = __builtin_ia32_rdtsc(), e0 = g_vu_stat_ticks[0];
+    u64 t0 = host_ticks(), e0 = g_vu_stat_ticks[0];
     vif_write1(n, data, bytes);
-    g_vu_stat_ticks[2] += __builtin_ia32_rdtsc() - t0;
+    g_vu_stat_ticks[2] += host_ticks() - t0;
     g_vu_stat_ticks[3] += g_vu_stat_ticks[0] - e0;          /* VU1 programs started from here */
 }
 static void vif_write1(int n, const u8 *data, u32 bytes) {

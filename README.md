@@ -33,6 +33,13 @@ No emulator to set up and nothing else to install.
 > how to get one. What the launcher makes from your disc stays on your PC.
 > Please do not share those files.
 
+## macOS development
+
+The Mac port lives on the [codex/macos-port branch](https://github.com/ignusloki/rule-of-rose-recomp/tree/codex/macos-port)
+of this fork. See the [Mac build and test guide](recomp/macos/README.md)
+to prepare a local app from your own disc. The downloads below are the
+upstream Windows and Linux releases.
+
 ## Download and play
 
 1. **Download** the latest package from the

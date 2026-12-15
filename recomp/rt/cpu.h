@@ -62,7 +62,12 @@ typedef void (*recomp_fn)(Ctx *);
  * The whole 32-bit guest address space is reserved at a fixed host base, so
  * a guest address maps to host = MEMBASE + addr. RAM mirrors are aliased by
  * the runtime; hardware registers (0x10000000-0x13FFFFFF) go through hw_*. */
+#if defined(__APPLE__) && defined(__aarch64__)
+/* Leave the low shared-cache region free for the system frameworks. */
+#define MEMBASE 0x1000000000ull
+#else
 #define MEMBASE 0x200000000ull
+#endif
 #define HPTR(a) ((u8 *)(MEMBASE + (u64)(u32)(a)))
 /* Cheap filter for hardware-register addresses, in kuseg (0x1xxxxxxx) or
  * kseg1 (0xBxxxxxxx). It also catches a few RAM mirrors (0x3xxxxxxx); the

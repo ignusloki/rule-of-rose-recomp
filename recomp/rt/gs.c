@@ -19,7 +19,7 @@
 #include <stdatomic.h>
 #include <unistd.h>
 #include <sched.h>
-#include <emmintrin.h>
+#include "host_simd.h"
 #include "gs.h"
 
 #define ALWAYS_INLINE static inline __attribute__((always_inline))
@@ -314,6 +314,7 @@ static int  q_pending(void);
 static void q_barrier(void);
 static void q_decode(const TexDesc *d, u32 *px);
 static ClutJob *q_clut(const ClutDesc *d, u32 seq);
+int g_vi_run = -1;                        /* Also referenced by vinterp.c in software-only builds. */
 #ifdef GS_HW
 /* Hardware renderer glue (see "hardware renderer" near the end of the file). */
 static int hw_on, hw_scale, hw_shblend;
@@ -325,7 +326,6 @@ static void hwi_record(const struct HwState_ *h, const struct HwVertex_ *v, int 
 static u64 hw_state_gen, hwi_state_key;   /* draw states built so far; identity of the current one for frame matching */
 #include "vinterp.h"
 extern int g_gif_path;
-int g_vi_run = -1;                        /* rt/vinterp.c: number of the VU1 program run whose vertices are arriving, or -1 */
 static int vq_vi[3];                      /* per vertex of vq: its index in the frame's recorded vertex stream (valid while g_vi_run >= 0) */
 #define VQI(stmt) do { if (UNLIKELY(g_vi_run >= 0)) { stmt; } } while (0)
 static void hwg_tex(DState *s);
@@ -1678,11 +1678,11 @@ static int q_work(const Worker *w) {
 }
 static void *worker_main(void *arg) {
     Worker *w = arg;
-    _mm_setcsr(worker_csr);
+    host_fp_set(worker_csr);
     for (;;) {
         u64 ev = atomic_load_explicit(&q_events, memory_order_acquire);
-        u64 t1 = gs_timing ? __builtin_ia32_rdtsc() : 0;
-        if (q_work(w)) { if (gs_timing) w->t_work += __builtin_ia32_rdtsc() - t1; continue; }
+        u64 t1 = gs_timing ? host_ticks() : 0;
+        if (q_work(w)) { if (gs_timing) w->t_work += host_ticks() - t1; continue; }
         /* Nothing to do until more is published or a barrier opens (what is
          * left of a stripe in another thread's hands, that thread draws).
          * Poll for a while before sleeping: during a frame work arrives in
@@ -1690,14 +1690,14 @@ static void *worker_main(void *arg) {
          * to wake than a burst takes to draw. */
         int spins = 0;
         while (atomic_load_explicit(&q_events, memory_order_acquire) == ev) {
-            if (++spins < idle_spins) { __builtin_ia32_pause(); continue; }
+            if (++spins < idle_spins) { host_pause(); continue; }
             pthread_mutex_lock(&q_m);
             atomic_fetch_add(&q_sleepers, 1);
             while (atomic_load(&q_events) == ev) pthread_cond_wait(&q_cv, &q_m);
             atomic_fetch_sub(&q_sleepers, 1);
             pthread_mutex_unlock(&q_m);
         }
-        if (gs_timing) w->t_idle += __builtin_ia32_rdtsc() - t1;
+        if (gs_timing) w->t_idle += host_ticks() - t1;
     }
     return 0;
 }
@@ -1711,16 +1711,16 @@ static void gs_sync(int why) {
 #endif
     if (!nthreads || q_tail == q_base) return;
     q_publish();
-    u64 t0 = gs_timing ? __builtin_ia32_rdtsc() : 0, tw = 0;
+    u64 t0 = gs_timing ? host_ticks() : 0, tw = 0;
     for (int spins = 0;;) {
-        u64 t1 = gs_timing ? __builtin_ia32_rdtsc() : 0;
-        if (q_work(&workers[nthreads])) { if (gs_timing) tw += __builtin_ia32_rdtsc() - t1; spins = 0; continue; }
+        u64 t1 = gs_timing ? host_ticks() : 0;
+        if (q_work(&workers[nthreads])) { if (gs_timing) tw += host_ticks() - t1; spins = 0; continue; }
         int done = 1; const int hi = atomic_load_explicit(&stripe_hi, memory_order_relaxed);
         for (int s = 0; s < hi && done; s++) done = atomic_load_explicit(&stripes[s].pos, memory_order_acquire) == q_tail;
         if (done) break;
-        if (++spins < 20000) __builtin_ia32_pause(); else { sched_yield(); spins = 0; }      /* the last stripes are in other hands */
+        if (++spins < 20000) host_pause(); else { sched_yield(); spins = 0; }      /* the last stripes are in other hands */
     }
-    if (gs_timing) { t_sync_wait += __builtin_ia32_rdtsc() - t0 - tw; t_sync_work += tw; }
+    if (gs_timing) { t_sync_wait += host_ticks() - t0 - tw; t_sync_work += tw; }
     /* every cursor to the end of the queue (those of stripes nothing was queued for stayed behind) */
     for (int s = 0; s < NSTRIPE; s++) atomic_store_explicit(&stripes[s].pos, q_tail, memory_order_relaxed);
     atomic_store_explicit(&bar_passed, q_tail, memory_order_relaxed);
@@ -1758,7 +1758,7 @@ static void pool_init(void) {
     for (int i = 0; i < 256; i++) stripe_of[i] = (u8)(i < 2 ? 0 : i - 1);
     atomic_store(&stripe_hi, DEC_SHARES);
     nthreads = (int)n;                  /* fixed before any worker starts */
-    worker_csr = _mm_getcsr();
+    worker_csr = host_fp_get();
     workers[n].idx = (int)n;
     for (long i = 0; i < n; i++) {
         pthread_t t;
@@ -2745,7 +2745,7 @@ static void hwd_package(Pkg *P) {
 }
 static void *hwp_thread(void *arg) {
     (void)arg;
-    _mm_setcsr(worker_csr);
+    host_fp_set(worker_csr);
     plat_thread_role(1);
     hw_thread_init();
     Pkg *cur = 0, *next = 0; u64 taken = 0, last_present = 0, due = 0; int shown_final = 0, lw = 0, lh = 0;

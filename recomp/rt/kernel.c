@@ -7,7 +7,7 @@
  * a priority, a thread runs until it blocks or a higher-priority thread
  * becomes ready. Interrupt handlers run on a dedicated context at safe
  * points (syscalls and tick boundaries). */
-#include <xmmintrin.h>
+#include "host_simd.h"
 #include "rt.h"
 #include "plat.h"
 #include "iop.h"
@@ -174,7 +174,7 @@ static void thread_exit_current(int delete) {
 }
 
 static void thread_trampoline(void) {
-    _mm_setcsr(_mm_getcsr() | 0x8040);       /* FTZ | DAZ */
+    host_fp_flush();       /* FTZ | DAZ */
     Thread *t = &threads[cur];
     clock_arm(&t->ctx);
     run_guest(&t->ctx, t->func);

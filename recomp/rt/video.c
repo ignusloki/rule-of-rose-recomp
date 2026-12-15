@@ -4,6 +4,7 @@
  * controller), and can save PNG screenshots (used for testing without a
  * display). */
 #include "gs.h"
+#include "host_simd.h"
 #include "plat.h"
 #include "post.h"
 
@@ -242,7 +243,7 @@ static void perf_tick(void) {
     static int on = -1; static u64 last, lw, tsc0, t0;
     if (on < 0) { on = getenv("ROR_PERFLOG") != 0; if (on) { g_perf_on = atoi(getenv("ROR_PERFLOG")) > 1 ? 2 : 1; g_vu_stat = 2; atexit(perf_exit); perf_sec.amin = perf_all.amin = 100.0; } }
     if (!on) return;
-    u64 now = plat_time_ns(), tsc = __builtin_ia32_rdtsc();
+    u64 now = plat_time_ns(), tsc = host_ticks();
     if (!last) { last = now; tsc0 = tsc; t0 = now; lw = &hw_stat_wait_ns ? hw_stat_wait_ns : 0; memset(g_vu_stat_ticks, 0, sizeof g_vu_stat_ticks); memset(g_perf, 0, sizeof g_perf); memset(g_perf_hist, 0, sizeof g_perf_hist); return; }
     if (now - t0 > 200000000ull) perf_tick_ns = (double)(now - t0) / (double)(tsc - tsc0);
     PerfAcc *a = &perf_sec; u64 d = now - last; last = now;

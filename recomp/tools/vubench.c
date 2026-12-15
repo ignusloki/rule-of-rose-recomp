@@ -12,10 +12,19 @@
 #include "vif.c"
 #include <stdarg.h>
 #include <time.h>
-#include <xmmintrin.h>
+#include "host_simd.h"
 
 VU g_vu0 = { .vf = { [0] = { .f = { 0.0f, 0.0f, 0.0f, 1.0f } } } };
 u64 g_gs_frames, g_gs_prims;
+#ifdef __APPLE__
+/* Mach-O requires definitions for the standalone generator's weak references.
+ * The generator never records interpolation passes. Catch any unexpected use. */
+void vi_rec(const VRec *r) { abort(); }
+void vi_run_begin(u32 entry) { abort(); }
+void vi_run_end(void) { abort(); }
+void vi_note(int what) { abort(); }
+void vi_w_kick(void *user, const u8 *mem, u32 addr, u32 mask) { abort(); }
+#endif
 void rt_fatal(Ctx *c, const char *fmt, ...) {
     va_list ap; va_start(ap, fmt); vfprintf(stderr, fmt, ap); va_end(ap); fputc('\n', stderr); exit(1);
 }
@@ -88,19 +97,19 @@ static int run_starts(const char *dir, int reps) {
     }
     hashing = 0;
     /* time only the vu_exec calls: TSC ticks summed per call, converted with a calibration against the clock */
-    u64 ticks = 0, best = ~0ull; double c0 = now(); u64 k0 = __builtin_ia32_rdtsc();
+    u64 ticks = 0, best = ~0ull; double c0 = now(); u64 k0 = host_ticks();
     for (int r = 0; r < reps; r++) {
         u64 pass = 0;
         for (size_t i = 0; i < n; i++) {
             load_start(&st[i], 0);
-            u64 t0 = __builtin_ia32_rdtsc(); vu_exec(1, st[i].hdr[0]); pass += __builtin_ia32_rdtsc() - t0;
+            u64 t0 = host_ticks(); vu_exec(1, st[i].hdr[0]); pass += host_ticks() - t0;
         }
         ticks += pass; if (pass < best) best = pass;
     }
     if (getenv("VUBENCH_PERSTART")) {             /* best time of each start, for regressions against instruction counts */
         for (size_t i = 0; i < n; i++) {
             u64 b = ~0ull;
-            for (int r = 0; r < 5; r++) { load_start(&st[i], 0); u64 t0 = __builtin_ia32_rdtsc(); vu_exec(1, st[i].hdr[0]); u64 t = __builtin_ia32_rdtsc() - t0; if (t < b) b = t; }
+            for (int r = 0; r < 5; r++) { load_start(&st[i], 0); u64 t0 = host_ticks(); vu_exec(1, st[i].hdr[0]); u64 t = host_ticks() - t0; if (t < b) b = t; }
 #ifdef VU_STATS
             u64 ic = g_vu_icount; load_start(&st[i], 0); vu_exec(1, st[i].hdr[0]); ic = g_vu_icount - ic;
 #else
@@ -109,7 +118,7 @@ static int run_starts(const char *dir, int reps) {
             fprintf(stderr, "PS %zu %llu %llu\n", i, (unsigned long long)b, (unsigned long long)ic);
         }
     }
-    double ns_per_tick = (now() - c0) * 1e9 / (double)(__builtin_ia32_rdtsc() - k0);
+    double ns_per_tick = (now() - c0) * 1e9 / (double)(host_ticks() - k0);
     if (reps) fprintf(stderr, "%zu starts: vu_exec %.3f ms per pass avg, %.3f ms best (%.2f us per start)\n",
                       n, (double)ticks * ns_per_tick * 1e-6 / reps, (double)best * ns_per_tick * 1e-6, (double)best * ns_per_tick * 1e-3 / (double)n);
     return 0;
@@ -344,7 +353,7 @@ static int run_gen(const char *path, const char *entries) {
 
 int main(int argc, char **argv) {
     if (argc < 3) { fprintf(stderr, "usage: vubench starts DIR [reps] | vubench stream FILE [reps]\n"); return 1; }
-    _mm_setcsr(_mm_getcsr() | 0x8040);       /* FTZ | DAZ, as in the runtime's main() */
+    host_fp_flush();       /* FTZ | DAZ, as in the runtime's main() */
     vu_init();
 #ifdef VU_HAS_PREDECODE
     if (strcmp(argv[1], "gen") == 0) return run_gen(argv[2], argc > 3 ? argv[3] : 0);

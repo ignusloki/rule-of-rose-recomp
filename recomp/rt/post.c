@@ -20,7 +20,7 @@
  *
  * No libm calls: curves use the small exp/log below, so the output is the
  * same on every platform and for every thread count. */
-#include <emmintrin.h>
+#include "host_simd.h"
 #include <pthread.h>
 #include <stdatomic.h>
 #include <stddef.h>
@@ -512,8 +512,8 @@ static atomic_int next_chunk;
 
 static int phase, phase_rows;                 /* 0, 1: fsr_planes, fsr_sets; 2: output rows */
 static void run_chunks(Scratch *sc) {
-    unsigned csr = _mm_getcsr();
-    _mm_setcsr(0x1F80 | 0x8040);                       /* round to nearest, no denormals: same on every thread */
+    unsigned csr = host_fp_get();
+    host_fp_set(HOST_NEAREST | HOST_FLUSH);                       /* round to nearest, no denormals: same on every thread */
     sc->grow_y[0] = sc->grow_y[1] = -2;
     for (;;) {
         int y0 = atomic_fetch_add(&next_chunk, CHUNK);
@@ -546,7 +546,7 @@ static void run_chunks(Scratch *sc) {
             memcpy(d + J.rx, line, (size_t)J.rw * 4);
         }
     }
-    _mm_setcsr(csr);
+    host_fp_set(csr);
 }
 static void *pool_main(void *arg) {
     Scratch *sc = arg; int seen = 0;
