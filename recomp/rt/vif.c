@@ -91,18 +91,14 @@ static int unpack_fast(u32 *dst, const u8 *src, u32 num, u32 vn, u32 vl, u32 usn
     return 0;
 }
 
-/* src = the packed data that follows the command word. */
-static void do_unpack(VU *vu, Vif *v, u32 code, const u8 *src) {
+/* Reference path, including wrapping, skipping, difference mode and mixed masks. */
+static void unpack_general(VU *vu, Vif *v, u32 code, const u8 *src) {
     u32 cmd = code >> 24, num = (code >> 16) & 0xFF, imm = code & 0xFFFF;
     u32 vn = (cmd >> 2) & 3, vl = cmd & 3, m = (cmd >> 4) & 1, usn = (imm >> 14) & 1;
     u32 addr = (imm & 0x3FF) + ((imm & 0x8000) ? v->tops : 0);
     if (!num) num = 256;
     u32 bitpos = 0, cyc = 0;
     u32 cl = v->cl, wl = v->wl ? v->wl : 256;
-    if (!m && v->mode == 0 && cl == wl) {
-        u32 at = (addr * 16) & vu->mem_mask;
-        if (at + num * 16 <= vu->mem_mask + 1 && unpack_fast((u32 *)(vu->mem + at), src, num, vn, vl, usn)) return;
-    }
     for (u32 written = 0; written < num;) {
         int has_data = (wl <= cl) ? 1 : (cyc < cl);
         if (wl <= cl && cyc >= wl) {               /* skip part of the cycle */
@@ -146,6 +142,49 @@ static void do_unpack(VU *vu, Vif *v, u32 code, const u8 *src) {
         addr++; written++; cyc++;
         if (wl > cl && cyc >= wl) cyc = 0;
     }
+}
+
+/* With CL = WL = 1 every vector uses the first mask byte and column 0.
+ * The common V2-32 and V3-32 masks take XY or XYZ from the packet and
+ * the remaining lanes from registers. Read only the packet's actual lanes. */
+static int unpack_masked32(u32 *dst, const u8 *src, u32 num, u32 vn, const Vif *v) {
+    u32 mask = v->mask & 255;
+    u32 mz = (mask >> 4) & 3, mw = mask >> 6;
+    if (vn == 1 && (mask & 15) == 0 && (mz == 1 || mz == 2) && (mw == 1 || mw == 2)) {
+        u32 z = mz == 2 ? v->c[0] : v->r[2], w = mw == 2 ? v->c[0] : v->r[3];
+        for (u32 i = 0; i < num; i++, dst += 4, src += 8) {
+            memcpy(dst, src, 8); dst[2] = z; dst[3] = w;
+        }
+        return 1;
+    }
+    if (vn == 2 && (mask == 0x40 || mask == 0x80)) {
+        u32 w = mask == 0x80 ? v->c[0] : v->r[3];
+        for (u32 i = 0; i < num; i++, dst += 4, src += 12) {
+            memcpy(dst, src, 12); dst[3] = w;
+        }
+        return 1;
+    }
+    return 0;
+}
+
+/* src = the packed data that follows the command word. */
+static void do_unpack(VU *vu, Vif *v, u32 code, const u8 *src) {
+    u32 cmd = code >> 24, num = (code >> 16) & 255;
+    u32 vn = (cmd >> 2) & 3, vl = cmd & 3;
+    u32 addr = (code & 0x3ff) + ((code & 0x8000) ? v->tops : 0);
+    u32 at = (addr * 16) & vu->mem_mask;
+    if (!num) num = 256;
+    if (!v->mode && at + num * 16 <= vu->mem_mask + 1) {
+        u32 *dst = (u32 *)(vu->mem + at);
+        if (!(cmd & 16)) {
+            if (v->cl == (v->wl ? v->wl : 256) && unpack_fast(dst, src, num, vn, vl, (code >> 14) & 1)) return;
+        } else if (v->cl == 0 && v->mask == 0x55555555u) {
+            /* The entire cycle is fill writes from ROW. No payload consumed. */
+            for (u32 i = 0; i < num; i++, dst += 4) memcpy(dst, v->r, 16);
+            return;
+        } else if (vl == 0 && v->cl == 1 && v->wl == 1 && unpack_masked32(dst, src, num, vn, v)) return;
+    }
+    unpack_general(vu, v, code, src);
 }
 
 static void start_micro(int n, Vif *v, u32 addr, int cont) {

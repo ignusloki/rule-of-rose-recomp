@@ -116,4 +116,22 @@ clang -O2 -DGS_HW -Irecomp/rt -Ibuild/macos/deps/sse2neon \
     -o "$work/interp_storage_test" && "$work/interp_storage_test"
 ```
 
+The VIF UNPACK test compares vector memory and register state with the
+general decoder. It covers the full first mask byte for both V2-32 and
+V3-32, unaligned packets, difference modes, wrapping, and fill cycles.
+It runs without a disc.
+
+```sh
+work="$(mktemp -d)" &&
+clang -O2 -Irecomp/rt -Ibuild/macos/deps/sse2neon \
+    -ffunction-sections -Wl,-dead_strip recomp/tools/vif_unpack_test.c \
+    -o "$work/vif_unpack_test" && "$work/vif_unpack_test"
+```
+
+For a route-specific check, capture a short VIF1 stream with
+`ROR_VIFDUMP` and `ROR_VIFDUMPN` on the hardware renderer. Replay the
+same local capture with both versions of `recomp/tools/vubench.c`.
+Check the output hash and counts before comparing times. The benchmark
+discards the graphics output, so measure displayed pictures separately.
+
 Keep the signed app, diagnostics, disc and cards private.
