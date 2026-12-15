@@ -19,6 +19,7 @@ int main(void) {
     const PlatMap maps[] = {{0, 0x10000, 0}, {0x80000000, 0x10000, 0},
                             {0xa0000000, 0x10000, 0}, {0x70000000, 0x4000, -1}};
     plat_guest_map((void *)MEMBASE, 1ull << 32, maps, 4);
+    assert(MEMBASE != 0 && (MEMBASE & 0xffffffffull) == 0);
     volatile u32 *base = (volatile u32 *)HPTR(0);
     volatile u32 *alias = (volatile u32 *)HPTR(0x80000000);
     volatile u32 *second = (volatile u32 *)HPTR(0xa0000000);
