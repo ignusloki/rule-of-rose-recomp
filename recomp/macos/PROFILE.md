@@ -134,4 +134,21 @@ same local capture with both versions of `recomp/tools/vubench.c`.
 Check the output hash and counts before comparing times. The benchmark
 discards the graphics output, so measure displayed pictures separately.
 
+The VU timing test checks the divider and elementary function unit against
+single-instruction countdowns. It includes pending results on return to
+the interpreter, simultaneous waits and reads, status checks, and literals.
+
+```sh
+work="$(mktemp -d)" &&
+clang -O2 -Irecomp/rt -Ibuild/macos/deps/sse2neon \
+    -ffunction-sections -Wl,-dead_strip recomp/tools/vu_delays_test.c \
+    -o "$work/vu_delays_test" && "$work/vu_delays_test"
+```
+
+Rebuild the VU1 header with each version of the generator when comparing
+replays. Use the same stream with `ROR_VUFAST=0` to check the interpreter.
+For road comparisons, record the CPU speed limit throughout each run
+with `pmset -g therm`. Compare the same range of game fields under similar
+limits. A reported limit of 100% does not guarantee identical CPU clocks.
+
 Keep the signed app, diagnostics, disc and cards private.

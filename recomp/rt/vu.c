@@ -227,9 +227,15 @@ static void p_land(VU *v, Pipe *p) {
  * that waits for the divider or the EFU (WAITQ / WAITP, or a new
  * DIV/SQRT/RSQRT or E* op while one is in flight) stalls the whole pair, so
  * the upper half already sees the finished Q / P ("MULq ... | WAITQ"). */
-static inline __attribute__((always_inline)) void pend_step(VU *v, Pipe *p, int fl) {
-    if ((p->pend & 1) && --p->q_left == 0) q_land(v, p);
-    if ((p->pend & 2) && --p->p_left == 0) p_land(v, p);
+static inline __attribute__((always_inline)) void pend_advance(VU *v, Pipe *p, int fl, u64 ticks) {
+    if (p->pend & 1) {
+        p->q_left = ticks >= p->q_left ? 0 : p->q_left - (u32)ticks;
+        if (!p->q_left) q_land(v, p);
+    }
+    if (p->pend & 2) {
+        p->p_left = ticks >= p->p_left ? 0 : p->p_left - (u32)ticks;
+        if (!p->p_left) p_land(v, p);
+    }
     if (fl & F_STALLQ) q_land(v, p);
     else if (fl & F_STALLP) p_land(v, p);
 }
@@ -804,15 +810,32 @@ int do_lower(int n, VU *v, Pipe *p, FlagRegs *f, u8 *const mem, const u32 dmask,
     }
 }
 
+/* Generated code can count instructions between observations of Q, P and
+ * the divider status bits. The slow decoder covers MFP, waits and new
+ * operations. Synchronize before the upper half, including on a stall.
+ * Keep the count local to one invocation, including branches and loop copies.
+ * A bailout must advance any remaining ticks before the interpreter resumes. */
+static inline __attribute__((always_inline)) u64 vu_elapsed(u64 *elapsed, int usrc, int lk, int fl) {
+    ++*elapsed;
+    if (usrc != SRC_Q && !(fl & (F_STALLQ | F_STALLP)) &&
+        ((fl & F_IBIT) || (lk != L_SLOW && lk != L_SLOWF && lk != L_FSAND && lk != L_XGKICK)))
+        return 0;
+    u64 ticks = *elapsed;
+    *elapsed = 0;
+    return ticks;
+}
+
 /* One whole instruction. uk..ltarget as in Rec; ev = the flag pipeline stages;
  * popk: see flags_step; rec = keep the VI write record for a branch that may follow (and read the
  * previous one: every branch instruction is run with rec = 1, as is every
  * instruction that can be followed by one). */
-#define VU_STEP(n, v, p, acc, f, popk, mem, dmask, lat, pc, raw, uk, usrc, ufs, uft, ubc, udst, udest, wr, mask16, scale, lk, lit, lis, lid, ldest, fl, limm, ltarget, rec, taken, target) do { \
+#define VU_STEP(...) VU_STEP_TIMED(1, __VA_ARGS__)
+#define VU_STEP_TIMED(ticks, n, v, p, acc, f, popk, mem, dmask, lat, pc, raw, uk, usrc, ufs, uft, ubc, udst, udest, wr, mask16, scale, lk, lit, lis, lid, ldest, fl, limm, ltarget, rec, taken, target) do { \
     int pr_ = 0; u32 po_ = 0; \
     if (rec) { pr_ = (p)->vi_wr_reg; po_ = (p)->vi_wr_old; (p)->vi_wr_reg = 0; } \
     flags_step(v, f, popk); \
-    if (UNLIKELY((p)->pend)) pend_step(v, p, fl); \
+    u64 advance_ = (ticks); \
+    if (advance_ && UNLIKELY((p)->pend)) pend_advance(v, p, fl, advance_); \
     /* Upper and lower execute together: the lower instruction sees the registers as they were before the \
      * upper one wrote, and if both write the same VF register the upper result wins. The upper's flag \
      * results enter the pipeline; the visible MAC/status/clip are not touched by it. */ \

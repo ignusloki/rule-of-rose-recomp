@@ -286,10 +286,11 @@ static int run_gen(const char *path, const char *entries) {
     printf("\n};\n");
     printf("static int vu1_fast(u32 *ppc, u64 *pguard) {\n"
            "    VU *const v = &g_vu1; Pipe *const p = &vu_pipes[1];\n"
+           "    u64 elapsed = 0;\n"
            "    u32 pc = *ppc, tg = 0, tg0 = 0; int tk = 0, tk0 = 0;\n"
            "    FlagRegs f = p->fr;                          /* the flag pipeline lives in locals here */\n"
            "#define S(PC, RAW, uk, usrc, ufs, uft, ubc, udst, udest, wr, mask16, scale, lk, lit, lis, lid, ldest, fl, limm, ltarget, rec, popk) \\\n"
-           "    VU_STEP(1, v, p, &v->acc, &f, popk, vu1_mem, 0x3FFFu, 4, PC, RAW, uk, usrc, ufs, uft, ubc, udst, udest, wr, mask16, scale, lk, lit, lis, lid, ldest, fl, limm, ltarget, rec, tk, tg)\n"
+           "    VU_STEP_TIMED(vu_elapsed(&elapsed, usrc, lk, fl), 1, v, p, &v->acc, &f, popk, vu1_mem, 0x3FFFu, 4, PC, RAW, uk, usrc, ufs, uft, ubc, udst, udest, wr, mask16, scale, lk, lit, lis, lid, ldest, fl, limm, ltarget, rec, tk, tg)\n"
            "#define G() if (UNLIKELY(++*pguard > VU_GUARD_MAX)) rt_fatal(0, \"VU1 micro program does not terminate (pc 0x%%x)\", pc)\n"
            "dispatch:\n    G();\n    switch (pc >> 3) {\n");
     for (u32 i = 0; i < 0x800; i++) if (g_kind(i) >= 2 && (g_cj[i] || g_is_second(i))) printf("    case 0x%03x: goto I_%04x;\n", i, i * 8);
@@ -343,8 +344,10 @@ static int run_gen(const char *path, const char *entries) {
         g_goto(b + 2);
         printf("\n");
     }
-    printf("done:     p->fr = f; *ppc = pc; return 0;\n"
-           "bail:     p->fr = f; *ppc = pc; return 1;\n"
+    printf("done:     if (elapsed && p->pend) pend_advance(v, p, 0, elapsed);\n"
+           "          p->fr = f; *ppc = pc; return 0;\n"
+           "bail:     if (elapsed && p->pend) pend_advance(v, p, 0, elapsed);\n"
+           "          p->fr = f; *ppc = pc; return 1;\n"
            "#undef S\n#undef G\n}\n");
     return 0;
 }
