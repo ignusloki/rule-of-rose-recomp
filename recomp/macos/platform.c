@@ -20,13 +20,26 @@ static void check_vm(kern_return_t kr, const char *what) {
     }
 }
 
+#if defined(__aarch64__)
+uintptr_t mac_guest_base;
+#endif
+
 void plat_guest_map(void *base, u64 total, const PlatMap *maps, int n) {
     /* Reserve the whole fixed range without replacing any pre-existing mapping.
      * Only use OVERWRITE inside this reservation. Unmapped gaps must fault. */
     mach_port_t task = mach_task_self();
     mach_vm_address_t first = (uintptr_t)base;
+#if defined(__aarch64__)
+    /* The former fixed 64 GiB address can be unavailable on Apple Silicon.
+     * Keep all 32 guest address bits intact and reserve the gaps up front. */
+    check_vm(mach_vm_map(task, &first, total, 0xffffffffull, VM_FLAGS_ANYWHERE,
+                         MEMORY_OBJECT_NULL, 0, FALSE, VM_PROT_NONE, VM_PROT_DEFAULT,
+                         VM_INHERIT_DEFAULT), "reserve guest memory");
+    mac_guest_base = first;
+#else
     check_vm(mach_vm_allocate(task, &first, total, VM_FLAGS_FIXED), "reserve guest memory");
     check_vm(mach_vm_protect(task, first, total, FALSE, VM_PROT_NONE), "protect guest gaps");
+#endif
     const unsigned page = (unsigned)getpagesize();
     for (int i = 0; i < n; ++i) {
         const PlatMap m = maps[i];

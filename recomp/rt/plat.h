@@ -38,7 +38,8 @@ void plat_install_handlers(void (*on_fault)(const char *what, void *addr, int ha
 void prof_reset(void);                              /* drop profiler samples so far */
 
 /* ---- guest address space ------------------------------------------------ */
-/* Reserve `total` bytes at the fixed address `base`, inaccessible, and place
+/* Reserve `total` inaccessible bytes at `base` (chosen by the system on
+ * Apple Silicon and published in MEMBASE during startup), and place
  * the listed mappings inside it. Mappings with the same object number
  * (>= 0) are views of one shared zero-filled memory object (the RAM
  * mirrors); object -1 is private zero-filled memory. Offsets must be

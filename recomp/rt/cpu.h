@@ -63,8 +63,9 @@ typedef void (*recomp_fn)(Ctx *);
  * a guest address maps to host = MEMBASE + addr. RAM mirrors are aliased by
  * the runtime; hardware registers (0x10000000-0x13FFFFFF) go through hw_*. */
 #if defined(__APPLE__) && defined(__aarch64__)
-/* Leave the low shared-cache region free for the system frameworks. */
-#define MEMBASE 0x1000000000ull
+/* Darwin chooses one aligned window at startup. Its low 32 bits are zero. */
+extern uintptr_t mac_guest_base;
+#define MEMBASE mac_guest_base
 #else
 #define MEMBASE 0x200000000ull
 #endif
