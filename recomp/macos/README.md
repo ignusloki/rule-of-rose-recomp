@@ -81,6 +81,45 @@ card="$(mktemp -d)" && ROR_MC_DIR="$card" "$app/Contents/MacOS/ror" \
 Inspect the title, book, road and uphill sign in `build/recomp/shots/`.
 Move any previous captures you need before repeating the run.
 
+### US book and bus stop replay
+
+Use the same signed US app for this real-time check. Set `app` and `disc` to
+absolute paths. Run from the repository root and keep the window visible for
+about 3½ minutes. This replay skips movies. It uses a fresh card and leaves
+the screenshots and audio in the printed private directory.
+
+```sh
+(
+    set -eu
+    script=$(cat recomp/tools/script-road-ntsc.txt)
+    run=$(mktemp -d)
+    echo "Private replay output in $run"
+    cd "$run"
+    mkdir -p card build/recomp/shots
+    ROR_MC_DIR="$run/card" ROR_METAL_TIMING=1 ROR_AUDIODBG=1 ROR_WAV="$run/mix.wav" \
+        "$app/Contents/MacOS/ror" --iso "$disc" --scale 1 --frames 12040 \
+        --shots 10 --script "$script" >stdout.log 2>stderr.log
+)
+```
+
+Check `stderr.log` for hardware selection, swapchain creation and completion.
+Inspect `build/recomp/shots/frame_*.png` in the output directory. The numbers
+are NTSC video fields. The script starts with the uphill replay's menu inputs.
+
+| Sample fields | Expected result |
+| --- | --- |
+| 6730, 6910, 7100, 7280 | Two illustrated spreads, then back and forward to the same spreads |
+| 7800, 9500 | The reader closes, the held book is visible and the camera returns to the road |
+| 9840, 10190, 10610 | Lamp with halo, bench, then the round bus-stop sign and timetable, each with a message |
+| 11500, 11560 | First fade to black and return at the opposite end |
+| 11690, 11760, 12040 | Second fade, return and movement after control resumes |
+
+The input script takes over the controller. To check focus, keyboard controls,
+sound and quit, launch again without `--script` and use the keys above.
+For uninterrupted playback, wait until the Start prompt is visible before
+pressing Return. The title logo appears earlier in the movie. Renderer samples
+and the mixer WAV alone cannot verify display pacing or audible playback.
+
 ## Hardware rendering
 
 By default the Mac build runs the upstream hardware GS at native internal
@@ -105,6 +144,13 @@ Audio uses AudioQueue. GameController provides input, with no vibration yet.
 The US ISO has run on Intel through the sign sequence. Load Game also
 recognized existing March and April saves and entered their respective
 scenes. An IPU bitstream warning occurred during the intro with and without
-a scripted skip. Apple Silicon has been cross-built and signature-checked
-only. Live controller behavior, PAL gameplay, full-game CHD playback and
-sustained 60 FPS with stable audio still need verification.
+a scripted skip.
+
+On Apple M2 with macOS 27.0.1, the signed arm64 US build from `ab325b3`
+completed both the uphill and bus stop replays using the hardware GS.
+That build includes the aligned guest memory reservation fix. On this Mac
+the earlier fixed address failed at startup. The bus stop replay showed
+both road returns and all three inspections. The player also reported
+skipped pictures and audio stretching. Uninterrupted movie completion,
+live controls, PAL gameplay, full-game CHD playback and sustained 60 FPS
+with stable audio still need verification.
