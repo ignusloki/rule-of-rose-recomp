@@ -3,7 +3,7 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from summarize_profile import read_log, summarize
+from summarize_profile import hotspots, read_log, summarize
 
 
 class ProfileTests(unittest.TestCase):
@@ -79,6 +79,20 @@ class ProfileTests(unittest.TestCase):
             self.load([], lost=1)
         with self.assertRaises(ValueError):
             self.load([], lost=2, cap=1)
+
+    def test_hotspots(self):
+        events = self.load(['hot 1 1 1 0 0 0', 'hot 2 2 1 0 0 0', 'hot 2 3 16 0 0 0',
+                            'hot 3 4 17 0 0 0', 'hot 3 5 0 0 0 0', 'hot 3 6 0 5 0 0',
+                            'hot 4 7 17 0 0 0'])
+        symbols = {0: 'f_00000001', 16: 'renderer'}
+        result = hotspots(events, 2, 4, symbols)
+        self.assertEqual(result['observations'], 4)
+        self.assertEqual(result['failures'], 1)
+        self.assertEqual(result['generated'], 2)
+        self.assertEqual(result['external'], 1)
+        self.assertEqual(dict(result['top']), {'f_00000001': 2, 'renderer': 1, 'external': 1})
+        with self.assertRaises(ValueError):
+            hotspots(events, 5, 6, symbols)
 
 
 if __name__ == '__main__':

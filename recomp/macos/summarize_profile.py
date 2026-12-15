@@ -1,12 +1,15 @@
 #!/usr/bin/env python3
 """Summarize a half-open range of Mac player fields using a --profile stderr log."""
 import argparse
-from collections import defaultdict, namedtuple
+from bisect import bisect_right
+from collections import Counter, defaultdict, namedtuple
 import json
 import math
 from pathlib import Path
 import re
 from statistics import mean
+import subprocess
+import zlib
 
 Event = namedtuple('Event', 'field ns a b c d')
 
@@ -150,10 +153,71 @@ def summarize(events, start, end):
     return result
 
 
+def text_symbols(binary, image):
+    """Return text-relative addresses from the exact thin Mac executable sampled."""
+    header = subprocess.check_output(['otool', '-l', binary], text=True)
+    sections = re.findall(r'sectname __text\s+segname __TEXT\s+addr (0x\w+)\s+'
+                          r'size (0x\w+)\s+offset (\d+)', header)
+    if len(sections) != 1:
+        raise ValueError('Expected a single Mac executable text section')
+    addr, size, offset = (int(s, 0) for s in sections[0])
+    with binary.open('rb') as f:
+        f.seek(offset)
+        code = f.read(size)
+    if len(code) != size or size != image.b or zlib.crc32(code) != image.a:
+        raise ValueError('Executable does not match the sampled text section')
+    symbols = {}
+    for line in subprocess.check_output(['nm', '-n', binary], text=True).splitlines():
+        parts = line.split()
+        if len(parts) == 3 and parts[1] in ('T', 't'):
+            pos = int(parts[0], 16) - addr
+            if 0 <= pos < size:
+                # Apple Clang can outline the cold parts of one routine into
+                # many symbols. Attribute them to the function that owns them.
+                symbols[pos] = re.sub(r'\.cold\.\d+$', '', parts[2].removeprefix('_'))
+    if not symbols:
+        raise ValueError('No function symbols found')
+    return symbols
+
+
+def hotspots(events, start, end, symbols):
+    """Leaf observations outside video, including any waits and external code."""
+    addresses = sorted(symbols)
+    counts = Counter()
+    errors = generated = 0
+    for row in events['hot']:
+        if not start <= row.field < end:
+            continue
+        if row.b:
+            errors += 1
+            continue
+        # A zero denotes a PC outside the executable. Actual offsets are one-based.
+        index = bisect_right(addresses, row.a - 1) - 1
+        if not row.a:
+            name = 'external'
+        else:
+            name = symbols[addresses[index]] if index >= 0 else 'unknown'
+        counts[name] += 1
+        if re.fullmatch(r'f_[0-9a-fA-F]{8}', name):
+            generated += 1
+    if not counts:
+        raise ValueError(f'No valid samples in this interval ({errors} read failures)')
+    return dict(observations=sum(counts.values()), failures=errors,
+                generated=generated, external=counts['external'], top=counts.most_common(30))
+
+
 if __name__ == '__main__':
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument('log', type=Path)
     cli.add_argument('first', type=int)
     cli.add_argument('end', type=int)
+    cli.add_argument('--binary', type=Path, help='matching Contents/MacOS/ror for ROR_MAC_SAMPLE=1')
     args = cli.parse_args()
-    print(json.dumps(summarize(read_log(args.log), args.first, args.end), indent=2))
+    events = read_log(args.log)
+    report = summarize(events, args.first, args.end)
+    if args.binary:
+        if len(events['image']) != 1:
+            cli.error('Expected one ROR_MAC_SAMPLE=1 image record')
+        symbols = text_symbols(args.binary, events['image'][0])
+        report['hotspots'] = hotspots(events, args.first, args.end, symbols)
+    print(json.dumps(report, indent=2))

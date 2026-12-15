@@ -38,6 +38,28 @@ For full real-time startup omit `ROR_FAST_UNTIL`. Avoid screenshots, WAV
 dumps, overlapping builds or simultaneous players. Repeat with the ordinary
 signed build and the same arguments to check the cost of the probes.
 
+## Find CPU hot spots between video callbacks
+
+For a separate diagnostic run, add `ROR_MAC_SAMPLE=1` to the environment
+above. Leave `ROR_MAC_PROFILE=13700` set. Use the same signed executable
+to resolve the sampled functions. For the busy section of the US road, run
+
+```sh
+python3 -B recomp/macos/summarize_profile.py "$run/stderr.log" 15800 17000 \
+    --binary "$app/Contents/MacOS/ror"
+```
+
+The sampler reads the game thread's current instruction about once per
+millisecond outside the video callback and its pacing sleep. Observations
+that straddle a field boundary are discarded. The report checks the text
+section against the recorded size and CRC before using the executable's
+symbols. Counts describe where that thread was observed, including waits.
+They do not measure exclusive CPU time or identify callers. Inlined work
+is charged to its containing function. Outlined cold blocks are counted
+with their parent function. The generated total includes guest
+functions named `f_XXXXXXXX`. External code and failed reads have separate
+counts. Use a run without sampling to measure delivery rates.
+
 ## Reading the results
 
 - The game runs at 60000/1001 fields per second on NTSC. A pair of fields

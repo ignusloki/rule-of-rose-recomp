@@ -499,4 +499,7 @@ void video_present(void) {
         mp_event("pace", mp_cpu(), perf_sleep_ns, perf_slip, ahead < -200000000ll);
 #endif
     }
+#ifdef ROR_MAC_PROFILE
+    mp_resume_game();
+#endif
 }
